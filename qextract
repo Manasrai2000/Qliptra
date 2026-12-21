@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from app import *
-import argparse
+import argparse,os
 parser=argparse.ArgumentParser()
 parser.add_argument('action',choices=['run','export','verify','review'])
 parser.add_argument('source')
@@ -15,7 +15,7 @@ if args.action=='run':
 else:
     folder=root/args.source
     if not re.fullmatch('[a-f0-9]{32}',args.source) or not folder.is_dir():parser.error('Expected run ID')
-    if args.action=='review':print('http://127.0.0.1:8732/'+folder.name)
+    if args.action=='review':print(os.getenv("QLIPTRA_URL","http://localhost:8080").rstrip("/")+"/"+folder.name)
     elif args.action=='export':print(export(folder,args.mode))
     else:
         d=read(folder)
