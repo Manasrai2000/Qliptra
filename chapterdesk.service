@@ -1,0 +1,10 @@
+[Unit]
+Description=Chapter Desk private extraction
+[Service]
+WorkingDirectory=%h/qextract
+ExecStart=%h/qextract/env/bin/waitress-serve --threads=1 --listen=127.0.0.1:8732 app:app
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+[Install]
+WantedBy=default.target

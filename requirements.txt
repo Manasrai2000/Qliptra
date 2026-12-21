@@ -1,0 +1,7 @@
+pymupdf
+openpyxl
+xlsxwriter
+pillow
+flask
+pydantic
+waitress
