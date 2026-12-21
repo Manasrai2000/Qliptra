@@ -4,7 +4,7 @@ Qliptra extracts printed questions, options and answer keys from PDFs and page i
 
 **Pilot status** • English and Hindi • Local processing • Manual review required
 
-The browser interface currently uses the name **Chapter Desk**. Extraction runs locally after dependencies are installed. Qliptra reads printed answers and does not generate solutions.
+Extraction runs locally after dependencies are installed. Printed keys and generated suggestions are stored separately.
 
 ## Quick start
 
@@ -120,3 +120,18 @@ Run `python test.py` to exercise a synthetic PDF, answer matching, stale edits, 
 | Final ZIP unavailable | Save changes and resolve all pending checks, including unassigned lines. |
 
 **Known limits** include rule-based parsing, manual figure linking and a JSON-based editor. Formula recognition, mixed layouts and cross-page continuations require careful review. Synthetic tests do not establish accuracy on real textbooks.
+
+## Automatic answers
+
+For text suggestions, install Ollama locally and start its loopback service. Download the model once with `ollama pull qwen2.5:1.5b`. Set `QLIPTRA_MODEL_PORT` if the local service uses a different port. The default is 11434. Use a locally installed model supporting structured JSON output. Arithmetic works without a model.
+
+1. Leave **Generate answer suggestions locally** enabled on upload. Select forced OCR for legacy-font Hindi. Existing runs can use **Generate answers** after saving edits.
+2. Wait for extraction and refresh progress in the review panel. One generation job runs at a time. Retry partial jobs if the local model was unavailable.
+3. Compare the page and draft, edit the text if necessary, tick **Approve answer**, then save. Approval of generated answers is independent of question approval.
+4. Review ZIPs include unverified drafts in Suggestions. Approved answers appear in Generated and JSON `generated`, linked by page and source ID. Final exports omit unapproved drafts. Original printed answers are unchanged.
+
+The engine detects short questions and blanks by line, plus integer addition and subtraction in horizontal and aligned tens/ones layouts. Diagrams, split lines, ambiguous OCR and personal responses need manual review. A proposal can be incomplete or incorrect. Never use unreviewed output for grading. Source-based proposals refer to the original page even after question edits.
+
+Run `python test_answers.py` for offline regression checks. The tests mock model responses and exercise approval and export. The web app requires separate access control before sharing it with others.
+
+Hindi safeguards require supporting text from previous pages. For shapes, directions, colours and times the engine checks for a unique matching term near related words. Other Hindi model responses must occur in the preceding text. Empty responses mean manual review is needed. This conservative check can miss valid paraphrases. A matching phrase alone cannot prove correctness.

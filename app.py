@@ -1,3 +1,4 @@
+import answers, os
 from flask import Flask,request,send_file,render_template,redirect,abort
 import pymupdf as pdf, sqlite3,json,uuid,re,hashlib,subprocess,csv,io,zipfile,unicodedata
 from pathlib import Path
@@ -8,6 +9,8 @@ from typing import Literal
 
 app=Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=50000000,TRUSTED_HOSTS=['localhost','127.0.0.1'])
+public=os.getenv('QLIPTRA_PUBLIC_HOST')
+if public:app.config['TRUSTED_HOSTS'].append(public)
 root=Path('runs').resolve()
 root.mkdir(exist_ok=True)
 def uid():return uuid.uuid4().hex
@@ -164,7 +167,9 @@ def export(folder,mode):
     d=read(folder);errors=issues(d)
     if mode not in ('review','final') or mode=='final' and errors:raise ValueError('Final blocked. Resolve review issues first.')
     d.update(mode=mode,snapshot_id=uid(),review=errors)
-    tables=dict(Questions=d['questions'],Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
+    if mode=='review':
+        d['suggestions']=answers.report(folder)['items']
+    tables=dict(Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Questions=d['questions'],Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
     x=io.BytesIO();book=xlsxwriter.Workbook(x,{'in_memory':True})
     head=book.add_format(dict(bg_color='#164E50',font_color='white',bold=True))
     body=book.add_format(dict(text_wrap=True,valign='top'))
@@ -205,7 +210,9 @@ def export(folder,mode):
     return target
 @app.before_request
 def protect():
-    if request.method=='POST' and request.headers.get('Origin',request.host_url.rstrip('/'))!=request.host_url.rstrip('/'):abort(403)
+    if request.method=='POST':
+        expected='https://'+public if public and request.host==public else request.host_url.rstrip('/')
+        if request.headers.get('Origin',expected)!=expected:abort(403)
 @app.errorhandler(ValueError)
 def invalid(e):return str(e),400,{'Content-Type':'text/plain; charset=utf-8'}
 @app.route('/',methods=['GET','POST'])
@@ -213,6 +220,8 @@ def home():
     if request.method=='POST':
         f=request.form
         folder=ingest(request.files['file'].read(),f['pages'],f['keys'],int(f['columns']),'force' in f)
+        if 'generate' in f and not answers.start(folder,read(folder)):
+            return redirect('/'+folder.name+'?busy=1')
         return redirect('/'+folder.name)
     return render_template('index.html',runs=sorted(root.glob('*/history.db'),key=lambda p:-p.stat().st_mtime))
 @app.route('/<rid>',methods=['GET','POST'])
@@ -223,6 +232,9 @@ def review(rid):
     if request.method=='POST':
         f=request.form
         if int(f['rev'])!=d['revision']:abort(409)
+        if 'generate' in f:
+            if answers.report(folder)['state']=='done':return redirect('/'+rid)
+            return redirect('/'+rid+('' if answers.start(folder,d) else '?busy=1'))
         old=d['questions']
         qs=[Question.model_validate(q).model_dump() for q in json.loads(f['questions'])]
         for q in qs:
@@ -241,10 +253,19 @@ def review(rid):
         if changed or any(k.startswith('remove') for k in f):
             for q in qs:q['approved']=False
         for p in d['pages']:p['checked']='page'+str(p['page']) in f and not changed
+        if 'answer_review' in f:
+            accepted=[]
+            for item in answers.report(folder)['items']:
+                key=item['id']
+                if 'accept_'+key not in f:continue
+                text=f.get('answer_'+key,'').strip()
+                if not text or len(text)>1000:raise ValueError('Check accepted answer length')
+                accepted.append(dict(item,answer=text,approved=True))
+            d['generated']=accepted
         save(folder,d);return redirect('/'+rid)
     if 'image' in request.args:
         i=request.args['image']
         if not re.fullmatch('[a-f0-9]+',i):abort(404)
         return send_file(folder/(i+'.png'))
     if 'mode' in request.args:return send_file(export(folder,request.args['mode']),as_attachment=True)
-    return render_template('index.html',d=d,errors=issues(d),questions=json.dumps(d['questions'],ensure_ascii=False,indent=2))
+    return render_template('index.html',d=d,ai=answers.report(folder),accepted={a['id']:a['answer'] for a in d.get('generated',[])},errors=issues(d),questions=json.dumps(d['questions'],ensure_ascii=False,indent=2))
