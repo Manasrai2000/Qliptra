@@ -1,4 +1,4 @@
-import answers, os
+import answers, os, workbook
 from flask import Flask,request,send_file,render_template,redirect,abort
 import pymupdf as pdf, sqlite3,json,uuid,re,hashlib,subprocess,csv,io,zipfile,unicodedata
 from pathlib import Path
@@ -34,6 +34,8 @@ def read(folder):
 def lines(page,path,columns,force):
     pix=page.get_pixmap(dpi=240 if page.parent.is_pdf else round(page.get_image_info()[0]["width"]*72/page.rect.width))
     pix.save(str(path))
+    legacy=workbook.legacy_hindi(page)
+    force=force or legacy
     words=page.get_text('words')
     sx,sy=page.rect.width/pix.width,page.rect.height/pix.height
     rows=[]
@@ -41,7 +43,7 @@ def lines(page,path,columns,force):
         box=pdf.Rect(w[:4])*page.rotation_matrix
         if w[4].strip() and '�' not in w[4] and not force:rows.append([*box,w[4],'native',None])
     if not rows or page.get_images() or len(rows)<len(words):
-        t=subprocess.run(['tesseract',str(path),'stdout','-l','eng+hin','--psm','6','tsv'],capture_output=True,timeout=120,check=True)
+        t=subprocess.run(['tesseract',str(path),'stdout','-l','hin' if legacy else 'eng+hin','--psm','6','tsv'],capture_output=True,timeout=120,check=True)
         for w in csv.DictReader(io.StringIO(t.stdout.decode()),delimiter='\t',quoting=csv.QUOTE_NONE):
             if not w['text'].strip():continue
             x,y,a,b=[int(w[k]) for k in ('left','top','width','height')]
@@ -71,6 +73,17 @@ def parse(d):
         if r['page'] in d['document']['keys']:
             for n,l in re.findall(r'(\d+)\s*[.):-]\s*\(?([A-Za-zक-ह])\)?',s):keys.append((scope,n,l,r))
             continue
+        s=workbook.normalize_hindi(s)
+        if re.match(r'^\d+\s*[.,)]\s*(?:मौखिक|लिखित|बहु.?वैकल्पिक|नीचे दी गई)',s):
+            scope=s[:55]
+            r['role']='heading'
+            q=None
+            continue
+        sub=re.match(r'^\(([क-ह])\)\s*(.*[?？])\s*$',s)
+        if sub:
+            q=dict(id=uid(),number=sub[1],section=scope,prompt='',options=[],pages=[],source_ids=[],answer=None,answer_state='absent',key_source=None,approved=False,asset_ids=[])
+            d['questions'].append(q)
+            s=sub[2]
         m=re.match(marker,s,re.I)
         if m and not re.match(r'^\d+\.\d',s):
             q=dict(id=uid(),number=m[1] or m[2],section=scope,prompt='',options=[],pages=[],source_ids=[],answer=None,answer_state='absent',key_source=None,approved=False,asset_ids=[])
@@ -103,6 +116,10 @@ def ingest(data,pages='',keys='',columns=1,force=False):
     if len(selected)>100 or columns not in (1,2):raise ValueError('Select up to 100 pages and 1 or 2 columns')
     folder=root/uid();folder.mkdir();(folder/'original').write_bytes(data)
     d=dict(schema_version='0.1',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang='eng+hin'),pages=[],questions=[],sources=[],assets=[],notes='')
+    edition=workbook.load_edition(d)
+    if edition:
+        d['document'].update(edition=edition['title'],dpi=120,method='reviewed edition')
+        (folder/'private').touch()
     for n in selected:
         entry=dict(page=n,checked=False,error='')
         d['pages'].append(entry)
@@ -110,10 +127,18 @@ def ingest(data,pages='',keys='',columns=1,force=False):
             page=doc[n-1]
             if page.rect.get_area()*12>35000000:raise ValueError('Page too large')
             entry.update(width=page.rect.width,height=page.rect.height)
-            for r in lines(page,folder/f'{n}.png',columns,force):d['sources'].append(dict(r,page=n))
+            if edition:
+                workbook.reviewed_page(folder,d,edition,page,entry)
+            else:
+                entry['legacy_hindi']=workbook.legacy_hindi(page)
+                for r in lines(page,folder/f'{n}.png',columns,force):d['sources'].append(dict(r,page=n))
         except Exception as e:entry['error']=str(e)
         (folder/f'{n}.json').write_text(dump(entry))
-    parse(d);save(folder,d);return folder
+    if not edition:
+        parse(d)
+        workbook.link_visuals(folder,d)
+    save(folder,d)
+    return folder
 class Option(BaseModel):
     label:str
     text:str
@@ -131,6 +156,9 @@ class Question(BaseModel):
     key_source:str|None
     approved:bool
     asset_ids:list[str]
+    solution:str=''
+    verification:Literal['checked','activity','sample','review','calculated','manual','pending']='pending'
+    book_page:int|None=None
 def issues(d):
     errors=[]
     def flag(i,msg):errors.append(dict(reference=i,issue=msg))
@@ -143,9 +171,10 @@ def issues(d):
     if not d['questions']:flag('chapter','No questions')
     for q in d['questions']:
         i=q['id'];a=q['answer'];labels=[o['label'] for o in q['options']]
+        if q.get('verification')=='review':flag(i,'Resolve source ambiguity or inspect figure')
         if i in seen or not i:flag(i,'Duplicate or empty ID')
         seen.add(i)
-        if not q['approved']:flag(i,'Compare with original')
+        if not q['approved'] and q.get('verification')!='review':flag(i,'Compare with original')
         if not q['prompt'].strip() or not q['number'].strip() or not q['pages'] or set(q['pages'])-pages:flag(i,'Check prompt, number and pages')
         if len(set(map(norm,labels)))!=len(labels) or any(not o['label'] or not(o['text'] or o['asset_ids']) for o in q['options']):flag(i,'Check options')
         if q['answer_state']=='absent':
@@ -169,7 +198,9 @@ def export(folder,mode):
     d.update(mode=mode,snapshot_id=uid(),review=errors)
     if mode=='review':
         d['suggestions']=answers.report(folder)['items']
-    tables=dict(Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Questions=d['questions'],Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
+    fields=('number','prompt','solution','verification','book_page','pages','asset_ids')
+    question_rows=[{**{k:q.get(k) for k in fields},**q} for q in d['questions']]
+    tables=dict(Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Questions=question_rows,Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
     x=io.BytesIO();book=xlsxwriter.Workbook(x,{'in_memory':True})
     head=book.add_format(dict(bg_color='#164E50',font_color='white',bold=True))
     body=book.add_format(dict(text_wrap=True,valign='top'))
@@ -179,10 +210,10 @@ def export(folder,mode):
         cols=list(dict.fromkeys(k for r in rows for k in r)) or ['id']
         matrix=[cols];expected[name]=matrix
         for j,k in enumerate(cols):
-            sh.set_column(j,j,50 if k in ('prompt','text','raw') else 23)
+            sh.set_column(j,j,50 if k in ('prompt','text','raw','solution') else 23)
             sh.write_string(0,j,k,head)
         for n,r in enumerate(rows,1):
-            sh.set_row(n,65);line=[];matrix.append(line)
+            sh.set_row(n,98 if name=="Questions" else 65);line=[];matrix.append(line)
             for j,k in enumerate(cols):
                 v=r.get(k);v='' if v is None else v if isinstance(v,str) else dump(v)
                 if len(v)>15000:
@@ -220,10 +251,10 @@ def home():
     if request.method=='POST':
         f=request.form
         folder=ingest(request.files['file'].read(),f['pages'],f['keys'],int(f['columns']),'force' in f)
-        if 'generate' in f and not answers.start(folder,read(folder)):
+        if 'generate' in f and not (folder/'private').exists() and not answers.start(folder,read(folder)):
             return redirect('/'+folder.name+'?busy=1')
         return redirect('/'+folder.name)
-    return render_template('index.html',runs=sorted(root.glob('*/history.db'),key=lambda p:-p.stat().st_mtime))
+    return render_template('index.html',runs=sorted((r for r in root.glob('*/history.db') if not (r.parent/'private').exists()),key=lambda p:-p.stat().st_mtime))
 @app.route('/<rid>',methods=['GET','POST'])
 def review(rid):
     folder=root/rid
@@ -235,11 +266,11 @@ def review(rid):
         if 'generate' in f:
             if answers.report(folder)['state']=='done':return redirect('/'+rid)
             return redirect('/'+rid+('' if answers.start(folder,d) else '?busy=1'))
-        old=d['questions']
-        qs=[Question.model_validate(q).model_dump() for q in json.loads(f['questions'])]
+        old=[Question.model_validate(q).model_dump() for q in d['questions']]
+        old_by_id={q["id"]:q for q in old}
+        qs=[Question.model_validate({**old_by_id.get(q.get("id"),{}),**q}).model_dump() for q in json.loads(f["questions"])]
         for q in qs:
             if not q['id']:q['id']=uid()
-        changed=[dict(q,approved=False) for q in old]!=[dict(q,approved=False) for q in qs]
         d.update(questions=qs,notes=f['notes'],revision=d['revision']+1)
         for r in d['sources']:r['reason']=f.get(r['id'],'')
         if f.get('crop'):
@@ -248,11 +279,24 @@ def review(rid):
             if not (0<=x<w<=im.width and 0<=y<h<=im.height):raise ValueError('Invalid crop')
             i=uid();path=folder/(i+'.png');im.crop((x,y,w,h)).save(path)
             d['assets'].append(dict(id=i,page=p,bounds_px=[x,y,w,h],path='assets/'+i+'.png',sha256=sha(path.read_bytes())))
-            changed=True
+            if f.get('crop_index'):
+                index=int(f['crop_index'])
+                if not 0<=index<len(qs) or p not in qs[index]['pages']:raise ValueError('Choose a source page belonging to this question')
+                qs[index]['asset_ids'].append(i)
+                qs[index]['verification']='review'
         d['assets']=[a for a in d['assets'] if 'remove'+a['id'] not in f]
-        if changed or any(k.startswith('remove') for k in f):
-            for q in qs:q['approved']=False
-        for p in d['pages']:p['checked']='page'+str(p['page']) in f and not changed
+        previous=old_by_id
+        for q in qs:
+            before=previous.get(q['id'])
+            if not before or dict(before,approved=False)!=dict(q,approved=False):
+                q['approved']=False
+                if q['verification']!='review':q['verification']='manual'
+            if q['verification']=='review':q['approved']=False
+        touched={page for q in qs if previous.get(q['id']) is None or
+                 dict(previous[q['id']],approved=False)!=dict(q,approved=False)
+                 for page in q['pages']}
+        for p in d['pages']:
+            p['checked']='page'+str(p['page']) in f and p['page'] not in touched
         if 'answer_review' in f:
             accepted=[]
             for item in answers.report(folder)['items']:

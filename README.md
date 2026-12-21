@@ -63,7 +63,7 @@ The left pane shows rendered pages and source lines. The right pane contains pen
 - Use **+ Question** for missed items. Leave the new ID empty and copy relevant source IDs from the page dropdown. Preserve existing IDs when correcting a record.
 - For each unused line, assign it to a question or enter an exclusion reason.
 - To crop a diagram, click its top-left and bottom-right corners. Save, then copy the new figure ID into the relevant question or option's `asset_ids` array.
-- Save corrections before approving. Editing question content resets approvals. Recheck all pages, approve the compared questions and save again.
+- Save corrections before approving. Editing a question resets its approval and its page check. Recheck all pages, approve the compared questions and save again.
 
 | Printed answer | `answer_state` | `answer` | `key_source` |
 | --- | --- | --- | --- |
@@ -135,3 +135,19 @@ The engine detects short questions and blanks by line, plus integer addition and
 Run `python test_answers.py` for offline regression checks. The tests mock model responses and exercise approval and export. The web app requires separate access control before sharing it with others.
 
 Hindi safeguards require supporting text from previous pages. For shapes, directions, colours and times the engine checks for a unique matching term near related words. Other Hindi model responses must occur in the preceding text. Empty responses mean manual review is needed. This conservative check can miss valid paraphrases. A matching phrase alone cannot prove correctness.
+
+## Visual review and Hindi text
+
+Qliptra detects legacy Chanakya, Walkman, DevLys and Kruti font names on each PDF page and routes those pages through Hindi OCR. Original OCR words are retained. The parser separates lettered Hindi questions ending in a question mark. This is heuristic and should be checked on a new publisher's layouts.
+
+Use the status and page filters to narrow the question cards. Search matches prompts, options and reviewed answers. Select a page badge to move to the source, or zoom to inspect details. **Crop for this question** links the next two corner clicks to that card on save. Check linked regions, edit the answer, save, then approve the corrected record and recheck its page. The advanced editor remains available for source IDs and structural edits.
+
+A visual prompt can attach a broad region from its page automatically. A human must inspect the crop and verify any picture-dependent answer. The text model cannot reliably interpret arbitrary illustrations.
+
+### Private reviewed editions
+
+A trusted operator can store reviewed exercise data in a private directory specified by QLIPTRA_PROFILES (default profiles/). Use the full lowercase SHA-256 of the original file as the JSON filename stem. The object contains title, sha256, and records. Each record has id, subject, page (one-based PDF index), book_page, number, prompt, solution and status. Optional choices are strings in reading order. Optional crop coordinates are [left, top, right, bottom] on a page scaled to 420 units wide. See test_workbook.py for a synthetic example.
+
+Only an exact fingerprint can activate a reviewed edition. Selecting forced OCR or separate key pages bypasses it. Reviewed editions use the supplied transcription and solutions instead of fresh OCR and inference. They are excluded from the library listing. Anyone with the run URL can still access it. Use authentication at the deployment boundary for sensitive data.
+
+In Questions, **solution** contains the study answer and **verification** records its status. The answer field remains reserved for extracted printed keys. Calculated and checked items are distinct from samples, activities and unresolved review flags. A source ambiguity blocks final export. Run python test_workbook.py for regression checks.

@@ -17,3 +17,4 @@ deploy/
 *.pdf
 *.sqlite*
 *.tmp
+profiles/

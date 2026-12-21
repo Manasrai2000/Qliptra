@@ -1,7 +1,7 @@
 <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Qliptra</title>
 <style>
 body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:#f2f5f1}a{color:#09685e}header{display:flex;align-items:center;gap:24px;margin-bottom:18px}strong{font-size:23px;margin-right:auto}section,article{background:white;border-radius:14px;padding:22px}section{max-width:670px;margin:7vh auto}input,button,select,textarea{font:inherit;border:1px solid #cad7d2;border-radius:7px;padding:9px;max-width:100%;box-sizing:border-box}button{background:#125d56;color:white;cursor:pointer}main{display:grid;grid-template-columns:1fr 1fr;gap:14px}article{overflow:auto;height:77vh}img,textarea{width:100%}textarea{font:14px/1.55 monospace;height:48vh}summary{cursor:pointer;padding:9px;color:#964518}label{display:block;margin:12px 0}small{overflow-wrap:anywhere}img{cursor:crosshair}@media(max-width:760px){main{display:block}article{height:45vh}header{flex-wrap:wrap}}
-</style>
+</style><link rel="stylesheet" href="/static/review.css">
 {% if not d %}
 <section><strong>Qliptra</strong><h1>Extract questions</h1><form method=post enctype=multipart/form-data>
 <input type=file name=file required accept=".pdf,.jpg,.jpeg,.png">
@@ -10,19 +10,26 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 <label>Layout <select name=columns><option value=1>One column</option><option value=2>Two columns</option></select></label>
 <label><input type=checkbox name=force> Force Hindi + English OCR</label>
 <label><input type=checkbox name=generate checked> Generate answer suggestions locally</label>
-<small>For legacy Hindi fonts select Force OCR. Review model answers before use.</small><br>
+<small>Legacy Hindi fonts are detected automatically. Force OCR bypasses reviewed editions.</small><br>
 <button onclick="this.innerText='Processing…'">Extract & review</button></form>
 <h3>Saved runs</h3>{% for r in runs %}<a href="/{{r.parent.name}}">{{r.parent.name}}</a><br>{% endfor %}</section>
 {% else %}
 <form method=post><input type=hidden name=rev value="{{d.revision}}">
-<header><a href="/">← Library</a><strong>{{d.questions|length}} questions · v{{d.revision}}</strong><a href="?mode=review">Review ZIP</a>{% if not errors %}<a href="?mode=final">Final ZIP</a>{% endif %}<button>Save revision</button></header>
-<main><article>{% for p in d.pages %}
-<label><input type=checkbox name="page{{p.page}}" {% if p.checked %}checked{% endif %}> Page {{p.page}} checked · {{p.error}}</label>
-{% if not p.error %}<img src="?image={{p.page}}" onclick="cropPoint(this,event,{{p.page}})">{% endif %}
+<header><a href="/">← Library</a><strong>{{d.questions|length}} questions · v{{d.revision}}</strong><a href="?mode=review">Review ZIP</a>{% if not errors %}<a href="?mode=final">Final ZIP</a>{% endif %}<button id=save>Save revision</button></header>
+<main><article id=viewer>{% for p in d.pages %}
+<label id="page-{{p.page}}"><input type=checkbox name="page{{p.page}}" {% if p.checked %}checked{% endif %}> Page {{p.page}} checked · {{p.error}}</label>
+{% if not p.error %}<img loading=lazy src="?image={{p.page}}" onclick="cropPoint(this,event,{{p.page}})">{% endif %}
 <details><summary>Source lines & exclusion reasons</summary>
 {% for r in d.sources if r.page==p.page %}<p>{{r.raw}}<br><small>{{r.id}} · {{r.role}}</small><br><input name="{{r.id}}" value="{{r.reason}}" placeholder="Reason if excluded"></p>{% endfor %}</details>
 {% endfor %}</article>
-<article>
+<article id=panel>
+<div class=controls>
+<div class=line><input id=search placeholder="Search questions and answers" aria-label="Search">
+<select id=filter aria-label="Status"><option value="">All questions</option><option value=review>Needs review</option><option value=image>Diagrams</option><option value=sample>Samples & activities</option></select>
+<select id=pageFilter aria-label="Page"><option value="">All pages</option>{% for p in d.pages %}<option value="{{p.page}}">p. {{p.page}}</option>{% endfor %}</select></div>
+<div class=line style="margin-top:8px"><button type=button class=source id=zoom>Zoom source</button><button type=button class=source onclick="add()">+ Question</button><span id=count></span></div>
+<small id=cropHint></small><input type=hidden name=crop_index id=cropIndex></div>
+{% if d.document.edition %}<p>Reviewed edition · {{d.document.edition}} · Solutions are separate from printed keys. Save corrections before approving.</p>{% else %}
 {% if request.args.get('busy') %}<p>Answer engine busy. Retry after the active job finishes.</p>{% endif %}
 <details open><summary>Answer suggestions · {{ai.state}} · {{ai['items']|length}} / {{ai.total or 0}}</summary>
 {% if ai.state=='running' %}<p>Generating in the background. <a href="/{{d.document.id}}">Refresh progress</a> before editing.</p>
@@ -36,16 +43,9 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 <input style="width:100%" name="answer_{{a.id}}" maxlength=1000 value="{{accepted.get(a.id,a.proposed)}}" placeholder="Needs manual answer">
 <label><input type=checkbox name="accept_{{a.id}}" {% if a.id in accepted %}checked{% endif %}> Approve answer</label></div>
 {% endfor %}{% endif %}</details>
-<details {% if errors %}open{% endif %}><summary>{{errors|length}} checks pending</summary>{% for e in errors %}<small>{{e.reference}} · {{e.issue}}</small><br>{% endfor %}</details>
-<p>Edit the question list below. Save corrections first, then review each page and approve. Downloads use the saved revision.</p>
-<button type=button onclick="add()">+ Question</button> <button type=button onclick="update(q=>q.approved=true)">Approve all compared questions</button>
-<textarea spellcheck=false id=editor name=questions>{{questions}}</textarea>
+{% endif %}<details><summary>{{errors|length}} checks pending</summary>{% for e in errors %}<small>{{e.reference}} · {{e.issue}}</small><br>{% endfor %}</details>
+<div id=cards></div><details><summary>Advanced · JSON and crop details</summary><textarea spellcheck=false id=editor name=questions>{{questions}}</textarea>
 <label>Numbering gaps / review notes <input name=notes value="{{d.notes}}"></label>
 <label>Click opposite corners on a page to crop. Save and copy the figure ID into asset_ids. <input id=crop name=crop placeholder="Page,x0,y0,x1,y1"></label>
 {% for a in d.assets %}<img style="width:100px" src="?image={{a.id}}"><small>{{a.id}}</small><label><input type=checkbox name="remove{{a.id}}"> Remove</label>{% endfor %}
-</article></main></form>
-<script>
-function update(fn){let a=JSON.parse(editor.value);a.forEach(fn);editor.value=JSON.stringify(a,null,2)}
-function add(){let a=JSON.parse(editor.value);a.push({id:"",number:"",section:"",prompt:"",pages:[],source_ids:[],options:[],answer:null,answer_state:"absent",key_source:null,asset_ids:[],approved:false});editor.value=JSON.stringify(a,null,2);editor.scrollTop=editor.scrollHeight}
-function cropPoint(el,e,p){let a=crop.value.split(',');crop.value=(a.length===3&&+a[0]===p?crop.value:p)+','+Math.round(e.offsetX*el.naturalWidth/el.width)+','+Math.round(e.offsetY*el.naturalHeight/el.height)}
-</script>{% endif %}
+</details></article></main></form><script src="/static/review.js"></script>{% endif %}
