@@ -82,5 +82,26 @@ Reading context: """+context[:520]+'\nQuestions: '+json.dumps(prompts,ensure_asc
         answer=item.get('answer')
         evidence=item.get('evidence')
         if not isinstance(answer,str) or not isinstance(evidence,str):continue
+        if re.search('शब्द.जाल|चित्र.*नाम|नाम.*चित्र',q['prompt']) and not re.search('[क-ह]',answer):continue
         if answer.strip() and evidence.strip() and len(answer)<500 and len(evidence)<500:
             q.update(solution=answer.strip(),evidence=evidence.strip(),method='vision' if image else 'text AI',model=MODEL)
+
+
+def detail_answer(image,prompt):
+    count=counting([{'prompt':prompt}])
+    if count:
+        instruction=('Inspect this one enlarged illustration. '+prompt+
+            ' Locate each requested item separately, including partially overlapping items. '
+            'List one short position per item from left to right. Return an empty list if uncertain.')
+        schema={'type':'object','properties':{'positions':{'type':'array','items':{'type':'string'},'maxItems':40}},
+                'required':['positions'],'additionalProperties':False}
+        positions=infer(image,instruction,schema).get('positions')
+        if isinstance(positions,list) and 0<len(positions)<=40 and all(isinstance(x,str) and x.strip() for x in positions) and len(set(positions))==len(positions):
+            return str(len(positions)),', '.join(positions)[:490]
+    else:
+        schema={'type':'object','properties':{'name':{'type':'string'},'shape':{'type':'string'}},
+                'required':['name','shape'],'additionalProperties':False}
+        out=infer(image,'Identify the single pictured object by its everyday Hindi name in Devanagari. Describe its distinguishing shape briefly. '+prompt,schema)
+        name=out.get('name','')
+        if isinstance(name,str) and re.fullmatch('[ऀ-ॿ ]{1,64}',name) and re.search('[क-ह]',name):
+            return name,str(out.get('shape',''))[:100]

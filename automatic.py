@@ -9,6 +9,7 @@ import uuid
 import answers
 import teaching
 import vision
+import layout
 import workbook
 
 VISUAL=re.compile(r'picture|diagram|graph|chart|figure|map\b|grid|objects|count and write|number line|shown below|चित्र|आकृति|शब्द.जाल|रेखाचित्र|तालिका|नक्शा',re.I)
@@ -155,6 +156,7 @@ def prepare(folder,d):
             d['questions'].append(q)
     d['questions'].sort(key=lambda q:q['pages'][0])
     for q in d['questions']:teaching.tag(q)
+    if (folder/'original').exists():layout.ground(folder,d)
     d['document'].update(method='fresh automatic',vision_model=vision.MODEL)
     return d
 
@@ -170,6 +172,38 @@ def batches(d):
 
 
 def solve_batch(folder,d,page,group):
+    details=[q for q in group if q.get('detail')]
+    if details:
+        meta=next(p for p in d['pages'] if p['page']==page)
+        with Image.open(folder/f'{page}.png') as im,tempfile.TemporaryDirectory(dir=folder) as tmp:
+            path=Path(tmp)/'object.png'
+            for q in details:
+                results=[]
+                used_model=False
+                for box in q['detail']:
+                    coords=[round(v*scale) for v,scale in zip(box,[im.width/meta['width'],im.height/meta['height']]*2)]
+                    crop=im.crop(coords)
+                    if re.search('candles?|मोमबत्त',q['prompt'],re.I):
+                        tips=layout.flames(crop)
+                        if tips:
+                            results.append((str(len(tips)),f'Flame centres at x = {tips}'))
+                            continue
+                    if re.search('चित्र.*नाम|नाम.*चित्र',q['prompt']):
+                        label=layout.vessel(crop)
+                        if label:
+                            results.append(label)
+                            continue
+                    crop.thumbnail((640,640))
+                    crop.resize((max(1,round(512*crop.width/max(crop.size))),max(1,round(512*crop.height/max(crop.size)))),Image.Resampling.LANCZOS).save(path)
+                    used_model=True
+                    try:result=vision.detail_answer(path,q['prompt'])
+                    except (KeyError,TypeError,ValueError):result=None
+                    if result:results.append(result)
+                if len(results)==len(q['detail']):
+                    q.update(solution=', '.join(a for a,e in results),evidence=' / '.join(e for a,e in results),
+                             model=vision.MODEL if used_model else '',method='vision detail' if used_model else 'shape analysis',verification='review')
+        group=[q for q in group if not q['solution']]
+        if not group:return
     context=' '.join(clean(r) for r in d['sources'] if page-3<=r['page']<=page and '?' not in r['raw'])
     needs_image=any(q['visual'] or len(q['prompt'])<9 or q['question_type'] in
                     ('Matching','Sequencing','Diagram','Experiment') for q in group)

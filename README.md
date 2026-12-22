@@ -180,3 +180,11 @@ The fresh workflow uses a local multimodal model for visual tasks, including cou
 The renderer runs in an isolated process. Each run URL reports progress and allows a preliminary download after extraction. Completed batches are committed every four batches and again at completion. On CPU, a long chapter may take hours. Start with a short page range. The interface limits the number of waiting or running jobs to five. The queue is in memory. If the app restarts mid-run, the saved review is still downloadable and you can submit the unfinished pages again.
 
 Use the status filter and the source page to verify claims, especially tiny symbols, word grids, counts, and Hindi text. Do not grade directly from draft suggestions. Activity and assessment cues are generic prompts by category, not finished lesson plans.
+
+### Checking visual answers in Fresh mode
+
+The PDF layout pass works on the current upload. For a count question it looks for separate, non-overlapping copies of an illustration beside the prompt. For a single illustration the worker enlarges the object and asks the local model to locate items. A flame detector can count distinct yellow tips in a row. Partial occlusion, mixed objects, decorative marks and image reuse can all affect the count.
+
+Hindi word searches use cell positions and a small vocabulary for birds, fruit and animals. A match includes its start and end coordinates in (row, column) order, starting at 1. The decoder handles a subset of legacy Hindi glyphs. Scanned pages, missing cells or unsupported categories can require vision inference. For picture naming, simple outline shapes with a round body and a short or long neck can suggest vessel names. These shape rules are narrow and can confuse similar outlines. The model handles other crops. Numeric-only replies to Hindi picture naming and word search tasks are discarded.
+
+All such answers need review. Check the original page and the Evidence field before approval. Run `python test_layout.py` and `python test_automatic.py` to exercise synthetic fixtures. No textbook, previous review or answer file is required.
