@@ -96,7 +96,9 @@ def detail_answer(image,prompt):
         schema={'type':'object','properties':{'positions':{'type':'array','items':{'type':'string'},'maxItems':40}},
                 'required':['positions'],'additionalProperties':False}
         positions=infer(image,instruction,schema).get('positions')
-        if isinstance(positions,list) and 0<len(positions)<=40 and all(isinstance(x,str) and x.strip() for x in positions) and len(set(positions))==len(positions):
+        if isinstance(positions,list) and 0<len(positions)<40 and all(
+                isinstance(x,str) and re.search(r'[a-zA-Zक-ह]',x) for x in positions
+                ) and len({x.strip().casefold() for x in positions})==len(positions):
             return str(len(positions)),', '.join(positions)[:490]
     else:
         schema={'type':'object','properties':{'name':{'type':'string'},'shape':{'type':'string'}},

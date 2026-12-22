@@ -202,7 +202,9 @@ def solve_batch(folder,d,page,group):
                 if len(results)==len(q['detail']):
                     q.update(solution=', '.join(a for a,e in results),evidence=' / '.join(e for a,e in results),
                              model=vision.MODEL if used_model else '',method='vision detail' if used_model else 'shape analysis',verification='review')
-        group=[q for q in group if not q['solution']]
+                elif vision.counting([q]):
+                    q.update(verification='review',evidence='No reliable positions in the illustration. Count manually.')
+        group=[q for q in group if not q['solution'] and not (q.get('detail') and vision.counting([q]))]
         if not group:return
     context=' '.join(clean(r) for r in d['sources'] if page-3<=r['page']<=page and '?' not in r['raw'])
     needs_image=any(q['visual'] or len(q['prompt'])<9 or q['question_type'] in

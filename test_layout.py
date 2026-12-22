@@ -36,6 +36,8 @@ def test_visual():
         assert not q['solution']
     with patch('vision.infer',return_value={'positions':['left','right']}):
         assert vision.detail_answer(None,'How many stars?')[0]=='2'
+    with patch('vision.infer',return_value={'positions':['1','2','3']}):
+        assert vision.detail_answer(None,'How many stars?') is None
     with patch('vision.infer',return_value={'name':'3','shape':'round'}):
         assert not vision.detail_answer(None,'चित्र का नाम')
     print('Layout, Hindi and detail checks passed')
