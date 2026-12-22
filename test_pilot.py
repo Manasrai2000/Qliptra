@@ -96,4 +96,15 @@ def main():
         automatic.prepare(visual,example)
         assert len(example['questions'])==1 and 'चित्रों' in example['questions'][0]['prompt']
         print('Bare illustration labels preserved the picture task')
+        from types import SimpleNamespace
+        im=Image.new('RGB',(200,80),'white')
+        args=(im,(0,0,50,50),1,1,False,{},'eng',SimpleNamespace(number=0),visual/'1.png','fixture')
+        with patch('recognition.read_crop',return_value=[]) as read:
+            recognition.cached_crop(*args)
+            recognition.cached_crop(*args)
+            assert read.call_count==1
+            im.putpixel((5,5),(0,0,0))
+            recognition.cached_crop(*args)
+            assert read.call_count==2
+        print('Matching OCR regions reused and changed pixels reprocessed')
 if __name__=='__main__':main()

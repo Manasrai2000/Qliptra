@@ -1,10 +1,20 @@
 """Read native text and image regions in display coordinates."""
-import csv,io,math,os,re,statistics,subprocess,unicodedata,uuid
+import csv,io,math,os,re,statistics,subprocess,unicodedata,uuid,hashlib,json
 from PIL import Image
 import pymupdf as pdf
 import workbook
 
-VERSION='reader-4'
+VERSION='reader-5'
+
+
+from functools import lru_cache
+@lru_cache(maxsize=1)
+def engine_version():
+    try:
+        result=subprocess.run(['tesseract','--version'],capture_output=True,timeout=5,check=True)
+        return result.stdout.decode(errors='replace').splitlines()[0]
+    except (OSError,IndexError,subprocess.SubprocessError):
+        return 'unavailable'
 
 
 def tsv(im,lang,dpi):
@@ -97,7 +107,34 @@ def gutter(rows,width):
     return max(choices)[2] if choices else None
 
 
-def lines(page,path,columns,force,entry=None,lang='eng+hin'):
+def cached_crop(im,rect,sx,sy,legacy,entry,lang,page,path,namespace):
+    """Resume within an interrupted page without importing another run's OCR."""
+    if not namespace:return read_crop(im,rect,sx,sy,legacy,entry,lang,page)
+    cache=path.parent/'checkpoints'/'regions'
+    cache.mkdir(parents=True,exist_ok=True)
+    identity=json.dumps([namespace,VERSION,page.number,rect,sx,sy,legacy,lang])
+    digest=hashlib.sha256(identity.encode())
+    digest.update(im.crop(rect).tobytes())
+    file=cache/(digest.hexdigest()+'.json')
+    try:
+        result=json.loads(file.read_text())
+        payload=result['data']
+        if hashlib.sha256(json.dumps(payload).encode()).hexdigest()!=result['checksum']:
+            raise ValueError('Incomplete region')
+        words=payload['words']
+        details=payload['details']
+    except (OSError,ValueError,TypeError,KeyError):
+        details={}
+        words=read_crop(im,rect,sx,sy,legacy,details,lang,page)
+        payload=dict(words=words,details=details)
+        tmp=file.with_suffix('.tmp')
+        tmp.write_text(json.dumps(dict(data=payload,checksum=hashlib.sha256(json.dumps(payload).encode()).hexdigest())))
+        tmp.replace(file)
+    for k,v in details.items():entry.setdefault(k,[]).extend(v)
+    return words
+
+
+def lines(page,path,columns,force,entry=None,lang='eng+hin',namespace=None):
     if entry is None:entry={}
     is_pdf=page.parent.is_pdf
     pix=page.get_pixmap(dpi=240 if is_pdf else round(page.get_image_info()[0]['width']*72/page.rect.width))
@@ -128,7 +165,7 @@ def lines(page,path,columns,force,entry=None,lang='eng+hin'):
                 seen.append(box)
                 rect=(int(box.x0/sx),int(box.y0/sy),min(im.width,math.ceil(box.x1/sx)),min(im.height,math.ceil(box.y1/sy)))
                 if rect[2]<=rect[0] or rect[3]<=rect[1]:continue
-                for word in read_crop(im,rect,sx,sy,legacy,entry,lang,page):
+                for word in cached_crop(im,rect,sx,sy,legacy,entry,lang,page,path,namespace):
                     x,y=(word[0]+word[2])/2,(word[1]+word[3])/2
                     if not any(r[0]<=x<=r[2] and r[1]<=y<=r[3] for r in native):rows.append(word)
     if not is_pdf:

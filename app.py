@@ -32,7 +32,7 @@ def save(folder,d):
     with db(folder) as c:c.execute('insert into revisions values(?,?)',(d['revision'],dump(d)))
 def read(folder):
     return json.loads(db(folder).execute('select data from revisions order by id desc limit 1').fetchone()[0])
-from recognition import lines,VERSION
+from recognition import lines,VERSION,engine_version
 marker=r'^(?:(?:Q(?:uestion)?|प्रश्न)\s*\.?\s*(\d+)[.):]?|(\d+)[.)])\s*(?!\d*\.\d)'
 def norm(x):return str(int(x)) if x.isdecimal() else x.casefold()
 def parse(d):
@@ -146,7 +146,7 @@ def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,fo
         folder.mkdir()
         if automatic_mode:(folder/'private').touch()
         (folder/'original').write_bytes(data)
-    d=dict(schema_version='0.3',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang=lang,reader=VERSION,pymupdf=pdf.VersionBind),pages=[],questions=[],sources=[],assets=[],notes='')
+    d=dict(schema_version='0.3',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang=lang,reader=VERSION,pymupdf=pdf.VersionBind,ocr_engine=engine_version()),pages=[],questions=[],sources=[],assets=[],notes='')
     if preset:d['document']['layout_profile']=preset
     edition=None if automatic_mode or preset else workbook.load_edition(d)
     if edition:
@@ -185,7 +185,7 @@ def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,fo
                 workbook.reviewed_page(folder,d,edition,page,entry)
             else:
                 entry['legacy_hindi']=workbook.legacy_hindi(page)
-                for r in lines(page,folder/f'{n}.png',columns,force,entry,lang):d['sources'].append(dict(r,page=n))
+                for r in lines(page,folder/f'{n}.png',columns,force,entry,lang,config):d['sources'].append(dict(r,page=n))
         except Exception as e:entry['error']=str(e)
         entry['seconds']=round(time.monotonic()-started,3)
         if not entry['error'] and not edition:
@@ -492,6 +492,11 @@ def retry_page(folder,d,n):
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         stage=Path(tmp)
         (stage/'original').write_bytes(data)
+        # Only reuse this document's completed OCR crops. Keep page retries isolated.
+        regions=folder/'checkpoints'/'regions'
+        if regions.exists():
+            (stage/'checkpoints').mkdir()
+            (stage/'checkpoints'/'regions').symlink_to(regions.resolve(),target_is_directory=True)
         ingest(data,str(n),str(n) if n in cfg['keys'] else '',cfg['columns'],cfg['force'],
                automatic_mode=cfg.get('method')=='fresh automatic',folder=stage,
                profile=cfg.get('layout_profile',{}).get('name',''),lang=cfg['lang'])
