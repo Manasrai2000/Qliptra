@@ -1,10 +1,45 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Qliptra · Document processing</title>
-{% if job.state in ['queued','extracting','answering'] %}<meta http-equiv="refresh" content="8">{% endif %}
-<style>body{margin:12vh auto;max-width:550px;padding:24px;font:17px/1.6 system-ui;background:#eef4f2;color:#143943}main{padding:32px;background:white;border-radius:18px}progress{accent-color:#17715c;width:100%}a{color:#12614e}</style>
-<main><b>QLIPTRA &nbsp; / &nbsp; LOCAL AI</b><h1>{{job.state|capitalize}}</h1>
-{% if job.state=='answering' %}<progress value="{{job.index}}" max="{{job.total}}"></progress><p>Answers so far · {{job.answered}} of {{job.candidates}} candidates.<br>Processing page {{job.page}} · {{job.index}} of {{job.total}} batches complete. {{job.errors}} failed.</p>
-{% elif job.state in ['queued','extracting'] %}<progress></progress><p>Reading the original pages and identifying exercises.</p>
-{% else %}<p>Processing stopped. {{job.reason}}. Try a smaller page range or check the model service.</p>{% endif %}
-{% if partial %}<p><a href="?mode=review">Download preliminary extraction</a></p>{% endif %}
-<p>Keep this private link. Processing continues if you close this tab.</p><a href="/">Return to library</a></main>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Processing · Qliptra</title><link rel="stylesheet" href="/static/studio.css">
+<body>{% include 'nav.html' %}
+<main class="box processing">
+<div class="steps"><b>✓</b>Upload<i></i><b class="active">2</b>Process<i></i><b>3</b>Review</div>
+<div id="status" role="status">
+{% if job.state=='queued' %}
+<h1>Waiting in queue</h1><p>Another document may be running. Your file will start automatically when the worker is available.</p>
+{% elif job.state=='extracting' %}
+<h1>Reading your document</h1>
+{% if job.total %}<progress aria-label="Pages read" value="{{job.index}}" max="{{job.total}}"></progress>
+<b>{{job.index}} of {{job.total}} pages processed</b>
+<p>{% if job.index==job.total %}Grouping questions and linking illustrations…{% else %}Recognising text and locating exercises on PDF page {{job.page}}.{% endif %}</p>
+{% else %}<p>Checking the file and preparing pages…</p>{% endif %}
+{% elif job.state=='answering' %}
+<h1>Drafting answers</h1>
+<progress aria-label="Batches complete" value="{{job.index}}" max="{{job.total}}"></progress>
+<b>{{job.index}} of {{job.total}} batches complete · Page {{job.page}}</b>
+<p>{{job.answered}} of {{job.candidates}} candidates have answers so far. Check AI drafts against the source before approving them.</p>
+{% if job.errors %}<p>{{job.errors}} batches need manual review.</p>{% endif %}
+{% else %}<h1>Processing stopped</h1><p>{{job.reason or 'The worker was interrupted.'}} Check the PDF is unlocked, then try a smaller page range.</p><p><a href="/">Choose another file</a></p>{% endif %}
+{% if partial %}<p><a href="?mode=review">Download latest saved draft ↓</a></p>{% endif %}
+</div>
+<footer>
+{% if job.state in ['queued','extracting','answering'] %}
+<b id="connection">Updates automatically</b><small>Review opens when processing finishes. You can close this tab and return with this link. Anyone with the link can access the run.</small>
+<script>
+async function refresh(){
+  try{
+    const res=await fetch(location.pathname,{cache:'no-store'})
+    if(!res.ok)throw Error()
+    const doc=new DOMParser().parseFromString(await res.text(),'text/html')
+    if(!doc.getElementById('status'))return location.reload()
+    const current=document.getElementById('status'),next=doc.getElementById('status')
+    if(current.innerHTML!==next.innerHTML)current.replaceChildren(...next.childNodes)
+    document.getElementById('connection').textContent='Updated '+new Date().toLocaleTimeString()
+    if(!doc.getElementById('connection'))return location.reload()
+  }catch{document.getElementById('connection').textContent='Connection lost · Retrying…'}
+  setTimeout(refresh,4000)
+}
+setTimeout(refresh,4000)
+</script>
+{% endif %}
+<button class="ghost" onclick="navigator.clipboard.writeText(location.href).then(()=>this.textContent='Link copied').catch(()=>this.textContent='Copy the address from your browser')">Copy run link</button></footer>
+</main></body></html>

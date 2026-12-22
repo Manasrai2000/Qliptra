@@ -26,10 +26,12 @@ def status(folder):
     state=json.loads(path.read_text())
     if state['state'] in ('queued','extracting','answering') and folder.name not in active:
         state['state']='interrupted'
+    if state['state']=='extracting' and (folder/'page-progress.json').exists():
+        state.update(json.loads((folder/'page-progress.json').read_text()))
     return state
 
 
-def submit(folder,save,settings):
+def submit(folder,save,settings,*,resume_answers=False):
     if not slots.acquire(False):return False
     active.add(folder.name)
     def update(state,**extra):
@@ -39,9 +41,10 @@ def submit(folder,save,settings):
     def worker():
         import app
         try:
-            update('extracting')
-            with ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn')) as renderer:
-                renderer.submit(extract,folder,settings).result()
+            if not resume_answers:
+                update('extracting')
+                with ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn')) as renderer:
+                    renderer.submit(extract,folder,settings).result()
             d=app.read(folder)
             def progress(index,total,page,errors):
                 if index and index%4==0:

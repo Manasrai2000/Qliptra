@@ -1,0 +1,39 @@
+<div class="wrap workspace">
+<div class="intro"><div><h1>Extract questions</h1><p>Turn textbook pages into editable questions, answers and teaching notes.</p></div>
+<div class="steps"><b>1</b>Upload<i></i><b>2</b>Process<i></i><b>3</b>Review</div></div>
+<form class="grid" id="upload" method="post" enctype="multipart/form-data">
+<div class="box filebox">
+<h2><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></svg>Source document</h2>
+<label id="drop">
+<input type="file" name="file" id="pick" required accept=".pdf,.png,.jpg,.jpeg">
+<svg class="art" viewBox="0 0 200 120" aria-hidden="true">
+<ellipse cx="99" cy="108" rx="65" ry="6" fill="#daeee7"/>
+<g stroke="#257c73" stroke-width="2" stroke-linejoin="round"><rect x="47" y="24" width="66" height="79" rx="7" transform="rotate(-16 80 64)" fill="#a0dfc8"/><rect x="92" y="16" width="62" height="86" rx="7" transform="rotate(13 123 59)" fill="#d6f5e9"/>
+<path d="M73 9h43l18 18v69q0 7-7 7H73q-7 0-7-7V16q0-7 7-7Z" fill="white"/><path d="M116 9v18h18" fill="#b7ead8"/>
+<path d="M79 31h21M79 44h42M79 54h32M79 78h35M79 88h19" stroke-width="4" stroke="#90bfba" stroke-linecap="round"/>
+<path d="M50 65h99" stroke="#009f78" stroke-width="3" stroke-linecap="round"/>
+<circle cx="137" cy="88" r="20" fill="#08746a"/><path d="M137 97V79m-8 8 8-8 8 8" stroke="white" stroke-width="3" stroke-linecap="round"/></g>
+<path d="M37 12q1 12 12 13-11 1-12 13-1-12-12-13 11-1 12-13M172 45q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9" fill="#eca733"/></svg>
+<strong id="filename">Drop your file here</strong>
+<small id="size">PDF, JPG or PNG · Up to 50 MB</small><span class="browse" id="browse">Choose file</span>
+</label>
+<div class="note"><svg viewBox="0 0 24 24"><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM8 12l3 3 5-6"/></svg><div><b>Processed locally on the server</b><small>Hindi and English text recognition is built in.</small></div></div>
+</div>
+<div class="box settings">
+<h2><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>Extraction settings</h2>
+<div class="pair">
+<label>Chapter pages<input name="pages" placeholder="All pages"><small>Leave blank for all, or enter 1-5, 8.</small></label>
+<label>Answer key pages<input name="keys" placeholder="Optional"><small>Only if printed, e.g. 24-25.</small></label>
+</div>
+<label>Page layout<select name="columns"><option value="1">One column</option><option value="2">Two columns</option></select><small>Choose how the text is arranged on the page.</small></label>
+<label>Processing mode<select name="engine" id="engine"><option value="automatic">Fresh · Vision AI + teacher guide</option><option value="standard">Standard · Basic extraction</option></select><small id="modeHint">Reads your file from scratch. Review AI answers before export.</small></label>
+<label class="check"><input type="checkbox" name="force"><span>Force Hindi + English OCR<small>Use if text is missing or garbled. This can take longer.</small></span></label>
+<div id="notice" role="alert" hidden></div>
+<div id="sending" hidden role="status"><span></span><progress max="100"></progress></div>
+<button id="start">Extract questions <span>→</span></button>
+</div></form>
+<section id="runs" class="box"><button type="button" id="clear" hidden style="float:right">Clear local links</button><h2>Recent runs</h2><small>Fresh links are remembered in this browser. Keep them private.</small>
+<div id="local"></div>
+{% for r in runs %}<a class="run" href="/{{r.parent.name}}">Saved extraction · {{r.parent.name[:8]}} <span>Open →</span></a>{% else %}<p id="empty">Your extractions will appear here.</p>{% endfor %}
+</section></div>
+<script src="/static/upload.js"></script>

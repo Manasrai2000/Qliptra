@@ -2,21 +2,14 @@
 <style>
 body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:#f2f5f1}a{color:#09685e}header{display:flex;align-items:center;gap:24px;margin-bottom:18px}strong{font-size:23px;margin-right:auto}section,article{background:white;border-radius:14px;padding:22px}section{max-width:670px;margin:7vh auto}input,button,select,textarea{font:inherit;border:1px solid #cad7d2;border-radius:7px;padding:9px;max-width:100%;box-sizing:border-box}button{background:#125d56;color:white;cursor:pointer}main{display:grid;grid-template-columns:1fr 1fr;gap:14px}article{overflow:auto;height:77vh}img,textarea{width:100%}textarea{font:14px/1.55 monospace;height:48vh}summary{cursor:pointer;padding:9px;color:#964518}label{display:block;margin:12px 0}small{overflow-wrap:anywhere}img{cursor:crosshair}@media(max-width:760px){main{display:block}article{height:45vh}header{flex-wrap:wrap}}
 </style><link rel="stylesheet" href="/static/review.css">
-{% if not d %}
-<section><strong>Qliptra</strong><h1>Extract questions</h1><form method=post enctype=multipart/form-data>
-<input type=file name=file required accept=".pdf,.jpg,.jpeg,.png">
-<label>Chapter pages <input name=pages placeholder="All or 1-5,8"></label>
-<label>Answer key pages <input name=keys placeholder="Optional"></label>
-<label>Layout <select name=columns><option value=1>One column</option><option value=2>Two columns</option></select></label>
-<label><input type=checkbox name=force> Force Hindi + English OCR</label>
-<label>Processing <select name=engine><option value=automatic>Fresh · Vision AI + teacher guide</option><option value=standard>Standard · use reviewed edition if available</option></select></label>
-<small>Fresh runs read your upload from scratch. Save the private run link. AI drafts need review.</small>
-<small>Legacy Hindi fonts are detected automatically. Force OCR bypasses reviewed editions.</small><br>
-<button onclick="this.innerText='Processing…'">Extract & review</button></form>
-<h3>Saved runs</h3>{% for r in runs %}<a href="/{{r.parent.name}}">{{r.parent.name}}</a><br>{% endfor %}</section>
+<link rel="stylesheet" href="/static/studio.css">
+<body class="{{'editing' if d else 'home'}}">
+{% include 'nav.html' %}
+{% if not d %}{% include 'upload.html' %}
 {% else %}
 <form method=post><input type=hidden name=rev value="{{d.revision}}">
-<header><a href="/">← Library</a><strong>{{d.questions|length}} questions · v{{d.revision}}</strong><a href="?mode=review">Review ZIP</a>{% if not errors %}<a href="?mode=final">Final ZIP</a>{% endif %}<button id=save>Save revision</button></header>
+<header><a href="/">+ New extraction</a><strong>{{d.questions|length}} questions · v{{d.revision}}</strong><a href="?mode=review">Review ZIP</a>{% if not errors %}<a href="?mode=final">Final ZIP</a>{% endif %}<button id=save>Save revision</button></header>
+<div id="reviewMeter"><b>Review progress</b><progress></progress><span></span></div>
 <main><article id=viewer>{% for p in d.pages %}
 <label id="page-{{p.page}}"><input type=checkbox name="page{{p.page}}" {% if p.checked %}checked{% endif %}> Page {{p.page}} checked · {{p.error}}</label>
 {% if not p.error %}<img loading=lazy src="?image={{p.page}}" onclick="cropPoint(this,event,{{p.page}})">{% endif %}

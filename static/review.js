@@ -4,6 +4,7 @@ let rows = JSON.parse(editor.value)
 let dirty = false
 const form = editor.form
 function sync() {
+  reviewProgress()
   editor.value = JSON.stringify(rows,null,2)
   dirty = true
   $('save').textContent='Save changes'
@@ -150,3 +151,17 @@ form.addEventListener('input',()=>{dirty=true})
 form.onsubmit=()=>{dirty=false}
 window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}}
 render()
+
+function reviewProgress(){
+  const pages=document.querySelectorAll('#viewer input[type=checkbox]')
+  const checked=Array.from(pages).filter(p=>p.checked).length
+  const approved=rows.filter(q=>q.approved).length
+  const meter=$('reviewMeter')
+  const bar=meter.querySelector('progress')
+  bar.max=Math.max(1,rows.length+pages.length)
+  bar.value=checked+approved
+  bar.setAttribute('aria-label','Pages checked and questions approved')
+  meter.querySelector('span').textContent=checked+' / '+pages.length+' pages checked · '+approved+' / '+rows.length+' approved'
+}
+form.addEventListener('change',reviewProgress)
+reviewProgress()

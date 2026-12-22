@@ -125,7 +125,13 @@ def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,fo
     if edition:
         d['document'].update(edition=edition['title'],dpi=120,method='reviewed edition')
         (folder/'private').touch()
-    for n in selected:
+    def checkpoint(index,page):
+        if automatic_mode and (folder/'job.json').exists():
+            tmp=folder/'page-progress.tmp'
+            tmp.write_text(dump(dict(index=index,total=len(selected),page=page)))
+            tmp.replace(folder/'page-progress.json')
+    for index,n in enumerate(selected):
+        checkpoint(index,n)
         entry=dict(page=n,checked=False,error='')
         d['pages'].append(entry)
         try:
@@ -139,6 +145,7 @@ def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,fo
                 for r in lines(page,folder/f'{n}.png',columns,force):d['sources'].append(dict(r,page=n))
         except Exception as e:entry['error']=str(e)
         (folder/f'{n}.json').write_text(dump(entry))
+    checkpoint(len(selected),selected[-1])
     if not edition:
         parse(d)
         if automatic_mode:automatic.prepare(folder,d)
