@@ -7,10 +7,10 @@
 {% if job.state=='queued' %}
 <h1>Waiting in queue</h1><p>Another document may be running. Your file will start automatically when the worker is available.</p>
 {% elif job.state=='extracting' %}
-<h1>Reading your document</h1>
+<h1>{{"Standard" if job.engine=="standard" else "Fresh"}} · Reading pages</h1>
 {% if job.total %}<progress aria-label="Pages read" value="{{job.index}}" max="{{job.total}}"></progress>
-<b>{{job.index}} of {{job.total}} pages processed</b>
-<p>{% if job.index==job.total %}Grouping questions and linking illustrations…{% else %}Recognising text and locating exercises on PDF page {{job.page}}.{% endif %}</p>
+<b>{{job.index}} of {{job.total}} pages processed · {{(100*job.index/job.total)|int}}%</b>
+<p>{% if job.index==job.total %}Grouping questions and linking illustrations…{% else %}Recognising text and locating exercises on page {{job.page}}.{% endif %}</p>
 {% else %}<p>Checking the file and preparing pages…</p>{% endif %}
 {% elif job.state=='answering' %}
 <h1>Drafting answers</h1>
@@ -18,7 +18,7 @@
 <b>{{job.index}} of {{job.total}} batches complete · Page {{job.page}}</b>
 <p>{{job.answered}} of {{job.candidates}} candidates have answers so far. Check AI drafts against the source before approving them.</p>
 {% if job.errors %}<p>{{job.errors}} batches need manual review.</p>{% endif %}
-{% else %}<h1>Processing stopped</h1><p>{{job.reason or 'The worker was interrupted.'}} Check the PDF is unlocked, then try a smaller page range.</p><p><a href="/">Choose another file</a></p>{% endif %}
+{% else %}<h1>Processing stopped</h1><p>{{job.reason or 'The worker was interrupted.'}} Check the PDF is unlocked, then try a smaller page range. {% if retry %}<form method="post"><button name="resume">Retry from checkpoint</button></form>{% endif %}</p><p><a href="/">Choose another file</a></p>{% endif %}
 {% if partial %}<p><a href="?mode=review">Download latest saved draft ↓</a></p>{% endif %}
 </div>
 <footer>
@@ -27,7 +27,8 @@
 <script>
 async function refresh(){
   try{
-    const res=await fetch(location.pathname,{cache:'no-store'})
+    const res=await fetch(location.pathname+'?progress=job',{cache:'no-store'})
+    if(res.status===204)return location.reload()
     if(!res.ok)throw Error()
     const doc=new DOMParser().parseFromString(await res.text(),'text/html')
     if(!doc.getElementById('status'))return location.reload()

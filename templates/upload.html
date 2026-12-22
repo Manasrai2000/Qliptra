@@ -25,8 +25,11 @@
 <label>Chapter pages<input name="pages" placeholder="All pages"><small>Leave blank for all, or enter 1-5, 8.</small></label>
 <label>Answer key pages<input name="keys" placeholder="Optional"><small>Only if printed, e.g. 24-25.</small></label>
 </div>
-<label>Page layout<select name="columns"><option value="1">One column</option><option value="2">Two columns</option></select><small>Choose how the text is arranged on the page.</small></label>
+<label>Page layout<select name="columns"><option value="0">Auto-detect per page</option><option value="1">One column</option><option value="2">Two columns</option></select><small>Choose how the text is arranged on the page.</small></label>
 <label>Processing mode<select name="engine" id="engine"><option value="automatic">Fresh · Vision AI + teacher guide</option><option value="standard">Standard · Basic extraction</option></select><small id="modeHint">Reads your file from scratch. Review AI answers before export.</small></label>
+<details><summary>Language and publisher layout</summary>
+<label>OCR language<select name="lang"><option value="eng+hin">English + Hindi</option><option value="hin+eng">Hindi + English</option><option value="hin">Hindi</option><option value="eng">English</option></select></label>
+<label>Series profile<select name="profile"><option value="">No profile</option>{% for name in profiles %}<option>{{name}}</option>{% endfor %}</select><small>Confirm on 3–5 sample pages first. A selected profile overrides the column setting.</small></label></details>
 <label class="check"><input type="checkbox" name="force"><span>Force Hindi + English OCR<small>Use if text is missing or garbled. This can take longer.</small></span></label>
 <div id="notice" role="alert" hidden></div>
 <div id="sending" hidden role="status"><span></span><progress max="100"></progress></div>

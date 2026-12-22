@@ -44,7 +44,7 @@ Install Ollama, start its local service and run `ollama pull qwen3-vl:2b` once. 
 ### 4. Start the local app
 
 ```sh
-waitress-serve --threads=1 --listen=127.0.0.1:8080 app:app
+waitress-serve --threads=1 --listen=127.0.0.1:8080 wsgi:app
 ```
 
 Open [Qliptra in your browser](http://localhost:8080/). Keep the terminal open. Press Ctrl+C to stop. The app has no built-in login. Keep it on loopback and use trusted documents only.
@@ -54,8 +54,8 @@ Open [Qliptra in your browser](http://localhost:8080/). Keep the terminal open. 
 1. Select a PDF, PNG or JPEG. Use one chapter per run.
 2. Enter physical page numbers starting at 1. For example, `3-8,10` selects seven pages. Leaving this field empty selects the entire document.
 3. Enter separate answer-key pages if available. These pages are included automatically and parsed as keys.
-4. Choose one column or two equal-width columns. Enable **Force Hindi + English OCR** if selectable text is corrupted.
-5. Click **Extract & review**. Bookmark the run URL. Fresh runs are unlisted. Anyone with that URL can open the run, so protect the deployment with authentication.
+4. Choose automatic detection, one column or two equal-width columns. Enable **Force Hindi + English OCR** if selectable text is corrupted.
+5. Click **Extract questions**. Bookmark the run URL. Browser uploads are unlisted. Anyone with that URL can open the run, so protect the deployment with authentication.
 
 The input limit is 50 MB, including form overhead for browser uploads. Documents may contain up to 3,000 pages. Each run can process up to 100 distinct pages including keys. Password-protected files must be unlocked before import.
 
@@ -63,7 +63,7 @@ The input limit is 50 MB, including form overhead for browser uploads. Documents
 
 The left pane shows rendered pages and source lines. The right pane contains pending checks and an editable JSON list.
 
-- Compare every question, number, option and printed answer with the page. Record genuine numbering gaps in review notes.
+- Compare every question, number, option and printed answer with the page. Record genuine numbering gaps with **Source gap** on the affected question.
 - Use **+ Question** for missed items. Leave the new ID empty and copy relevant source IDs from the page dropdown. Preserve existing IDs when correcting a record.
 - For each unused line, assign it to a question or enter an exclusion reason.
 - To crop a diagram, click its top-left and bottom-right corners. Save, then copy the new figure ID into the relevant question or option's `asset_ids` array.
@@ -127,7 +127,7 @@ Run `python test.py` to exercise a synthetic PDF, answer matching, stale edits, 
 
 ## Fresh extraction, vision and teacher guides
 
-**Fresh** is the default for uploads and CLI runs. It skips all reviewed editions and starts from the uploaded bytes. The background worker renders pages, reads native text or OCR, segments exercises, computes supported arithmetic and sends remaining prompts to a local model with images for visual tasks. Jobs run one at a time. You can download the preliminary review during inference. Reloading the page shows progress. A service restart interrupts active jobs.
+**Fresh** is the default for uploads and CLI runs. It skips all reviewed editions and starts from the uploaded bytes. The background worker renders pages, reads native text or OCR, segments exercises, computes supported arithmetic and sends remaining prompts to a local model with images for visual tasks. Fresh jobs run one at a time. Standard jobs have a separate queue and share the renderer. You can download the preliminary review during inference. Reloading the page shows progress. Starting the single-process service through wsgi:app recovers pending jobs created by this version.
 
 Each answer draft carries a method. The vision path includes the image and usually asks for a short justification. A justification is model output, not proof of accuracy. Visually dependent drafts require review. Missing text, small labels, overlapping diagrams, long passages, multiple columns and incorrect segmentation may cause errors. Blank drafts and failed batches require a manual check. A page with no detected question can still contain exercises.
 
@@ -177,7 +177,7 @@ In Questions, **solution** contains the study answer and **verification** record
 
 The fresh workflow uses a local multimodal model for visual tasks, including count prompts, charts, diagrams and illustrated matching. Multi-row counting uses a crop spanning the exercise rows. For the remaining text questions, the same local model can work without an image. Most model drafts include a brief evidence field. Numeric count drafts have a source image and no verbal justification. A plausible answer or explanation is not a guarantee of correctness.
 
-The renderer runs in an isolated process. Each run URL reports progress and allows a preliminary download after extraction. Completed batches are committed every four batches and again at completion. On CPU, a long chapter may take hours. Start with a short page range. The interface limits the number of waiting or running jobs to five. The queue is in memory. If the app restarts mid-run, the saved review is still downloadable and you can submit the unfinished pages again.
+The renderer runs in an isolated process. Each run URL reports progress and allows a preliminary download after extraction. Completed batches are committed at the next progress checkpoint and at completion. On CPU, a long chapter may take hours. Start with a short page range. The interface limits the number of waiting or running jobs to five. The queue stores settings and progress in each run directory. Keep these files with the original and SQLite database.
 
 Use the status filter and the source page to verify claims, especially tiny symbols, word grids, counts, and Hindi text. Do not grade directly from draft suggestions. Activity and assessment cues are generic prompts by category, not finished lesson plans.
 
@@ -188,3 +188,33 @@ The PDF layout pass works on the current upload. For a count question it looks f
 Hindi word searches use cell positions and a small vocabulary for birds, fruit and animals. A match includes its start and end coordinates in (row, column) order, starting at 1. The decoder handles a subset of legacy Hindi glyphs. Scanned pages, missing cells or unsupported categories can require vision inference. For picture naming, simple outline shapes with a round body and a short or long neck can suggest vessel names. These shape rules are narrow and can confuse similar outlines. The model handles other crops. Numeric-only replies to Hindi picture naming and word search tasks are discarded.
 
 All such answers need review. Check the original page and the Evidence field before approval. Run `python test_layout.py` and `python test_automatic.py` to exercise synthetic fixtures. No textbook, previous review or answer file is required.
+
+## Standard processing and verification
+
+**Standard** reads the document and links printed answers. The upload indicator measures bytes sent. The processing screen refreshes every four seconds and shows completed pages, including pages with errors. After extraction, review opens automatically. Optional answer suggestions have their own prompt counter. A selected layout preset bypasses saved editions. To keep a run independent of all reviewed editions, select Fresh.
+
+Run one WSGI process with the command above. A second process pointed at the same run directory may duplicate work. Settings, original files, render checksums and OCR results remain on disk. Restart recovery checks the original fingerprint, settings and reader version before reusing in-run page checkpoints. It does not import other runs. If an extraction stops, use **Retry from checkpoint**. A failed individual page can be read again from review. Check continuation boundaries and key links manually after an isolated retry. Older runs without settings files are available for review but cannot automatically restart.
+
+### Layout and OCR
+
+Automatic layout estimates a gutter from aligned words on each page. For irregular layouts, compare 3–5 representative pages and set columns explicitly. Local operators can create versioned JSON presets in layouts/ or QLIPTRA_LAYOUTS. Copy the worksheet example and change its trusted regular expressions for headings, ignored lines, item labels and option labels. Always increment version on changes. Only explicitly selected profiles apply. The original text is retained. Printed answers are independent from suggested solutions.
+
+OCR uses Tesseract for scans and raster regions, retains native text where possible and retries low-confidence reads with alternate language order, skew correction and higher resolution. Confirm the highlighted text visually, particularly near notation, Hindi vowel marks and incomplete figures. Orientation correction is heuristic. The file ocr.lock records language pack checksums used for the pilot. Run sha256sum -c /path/to/ocr.lock from the corresponding tessdata directory. Use TESSDATA_PREFIX to point at matching packs.
+
+### Review workflow
+
+- Click the page button on a question to highlight linked regions. Check Page coverage and open source lines to recover missed questions.
+- In Structure, choices & printed key, split at the cursor or merge with the next record. Save before another structural operation. Both actions create new IDs with derived_from links. They clear proposed and printed answers for rechecking. Reassign options, links and printed answers as necessary.
+- A source gap explanation applies only to the selected item. Inspect possible shared figures and confirm ownership on the original page.
+- Coverage, Contexts and TextParts are exported with the main sheets. Review time counts active foreground seconds up to one minute after the last interaction and is recorded when you save.
+- Use the generated run ID for browser review. For CLI-only exports, --out accepts a new directory. Example commands follow.
+
+```sh
+python qextract run book.pdf --standard --columns 0 --lang hin+eng --pages 1-4 --out run01
+python qextract export run01 --mode review --format both
+python qextract verify run01
+python test_pilot.py
+python benchmark.py
+```
+
+The benchmark creates 30 synthetic pages with 240 English arithmetic prompts across native, raster, mixed and two-column layouts. It reports exact prompt matches, first-page time, median and p95 in seconds, and separate peak memory observations. This is a regression fixture. Accuracy on unseen textbooks and review effort require separately labelled material. Always inspect the original source before release.

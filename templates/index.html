@@ -9,12 +9,24 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 {% else %}
 <form method=post><input type=hidden name=rev value="{{d.revision}}">
 <header><a href="/">+ New extraction</a><strong>{{d.questions|length}} questions · v{{d.revision}}</strong><a href="?mode=review">Review ZIP</a>{% if not errors %}<a href="?mode=final">Final ZIP</a>{% endif %}<button id=save>Save revision</button></header>
-<div id="reviewMeter"><b>Review progress</b><progress></progress><span></span></div>
+<input type=hidden name=review_seconds id=reviewSeconds value=0><div id="reviewMeter"><b>Review progress</b><progress></progress><span></span></div>
+{% for c in d.contexts %}<span hidden id="ctx-{{c.id}}">{{c.text}}</span>{% endfor %}
 <main><article id=viewer>{% for p in d.pages %}
 <label id="page-{{p.page}}"><input type=checkbox name="page{{p.page}}" {% if p.checked %}checked{% endif %}> Page {{p.page}} checked · {{p.error}}</label>
-{% if not p.error %}<img loading=lazy src="?image={{p.page}}" onclick="cropPoint(this,event,{{p.page}})">{% endif %}
+{% if p.figure_candidates %}<details><summary>Possible shared figures · {{p.figure_candidates|length}}</summary>
+{% for entry in p.figure_candidates %}<p>Crop {{entry.bounds}} · {% for q in d.questions if q.id in entry.questions %}{{q.number}} {{q.prompt[:50]}} · {% endfor %}</p>{% endfor %}
+<label><input type=checkbox name="figures{{p.page}}" {% if p.figures_checked %}checked{% endif %}> Verified figure links against this page</label></details>{% endif %}
+{% if p.warnings %}<details><summary>Inspect OCR · {{p.warnings|length}} alerts</summary>
+{% for warning in p.warnings|unique %}<p>{{warning}}</p>{% endfor %}
+{% for area in p.ocr %}<small>{{area.language}} · {{area.dpi}} DPI · {{area.confidence}} confidence</small>{% for text in area.readings %}<p>{{text}}</p>{% endfor %}{% endfor %}</details>{% endif %}
+{% if not p.error %}<div class="sheet"><img loading=lazy src="?image={{p.page}}" onclick="cropPoint(this,event,{{p.page}})">
+{% for r in d.sources if r.page==p.page and r.bounds %}
+<span class="region" data-id="{{r.id}}" style="left:{{100*r.bounds[0]/p.width}}%;top:{{100*r.bounds[1]/p.height}}%;width:{{100*(r.bounds[2]-r.bounds[0])/p.width}}%;height:{{100*(r.bounds[3]-r.bounds[1])/p.height}}%"></span>
+{% endfor %}</div>{% else %}<button name="retry_page" value="{{p.page}}">Retry failed page</button>{% endif %}
 <details><summary>Source lines & exclusion reasons</summary>
-{% for r in d.sources if r.page==p.page %}<p>{{r.raw}}<br><small>{{r.id}} · {{r.role}}</small><br><input name="{{r.id}}" value="{{r.reason}}" placeholder="Reason if excluded"></p>{% endfor %}</details>
+{% for r in d.sources if r.page==p.page %}<p><span class="raw">{{r.raw}}</span><br>
+<button type="button" class="source" onclick="addSource(this)" data-id="{{r.id}}" data-page="{{p.page}}">Add as question</button>
+{% if r.warning %}{{r.warning}}{% endif %}<small>{{r.id}} · {{r.role}}</small><br><input name="{{r.id}}" value="{{r.reason}}" placeholder="Reason if excluded"></p>{% endfor %}</details>
 {% endfor %}</article>
 <article id=panel>
 <div class=controls>
@@ -30,7 +42,7 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 {% elif d.document.edition %}<p>Reviewed edition · {{d.document.edition}} · Solutions are separate from printed keys. Save corrections before approving.</p>{% else %}
 {% if request.args.get('busy') %}<p>Answer engine busy. Retry after the active job finishes.</p>{% endif %}
 <details open><summary>Answer suggestions · {{ai.state}} · {{ai['items']|length}} / {{ai.total or 0}}</summary>
-{% if ai.state=='running' %}<p>Generating in the background. <a href="/{{d.document.id}}">Refresh progress</a> before editing.</p>
+{% if ai.state=='running' %}<p><span role="status" id="aiStatus">Preparing answer suggestions…</span><progress id="aiProgress" aria-label="Answer suggestions processed"></progress>Changes on this page will stay open while processing finishes.</p>
 {% elif ai.state!='done' %}<p>Save edits before starting. If the model is unavailable, check the local Ollama service.</p><button name=generate>Generate answers</button>
 {% elif not ai['items'] %}<p>No supported exercises found. Check OCR and page layout.</p>{% endif %}
 {% if ai.state in ['done','partial'] %}
@@ -41,8 +53,10 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 <input style="width:100%" name="answer_{{a.id}}" maxlength=1000 value="{{accepted.get(a.id,a.proposed)}}" placeholder="Needs manual answer">
 <label><input type=checkbox name="accept_{{a.id}}" {% if a.id in accepted %}checked{% endif %}> Approve answer</label></div>
 {% endfor %}{% endif %}</details>
-{% endif %}<details><summary>{{errors|length}} checks pending</summary>{% for e in errors %}<small>{{e.reference}} · {{e.issue}}</small><br>{% endfor %}</details>
-<div id=cards></div><details><summary>Advanced · JSON and crop details</summary><textarea spellcheck=false id=editor name=questions>{{questions}}</textarea>
+{% endif %}<details><summary>{{errors|length}} checks pending</summary>{% for e in errors %}<small>{% if e.page %}Page {{e.page}} · {% endif %}{{e.reference}} · {{e.issue}}</small><br>{% endfor %}</details>
+<details><summary>Page coverage</summary>
+{% for page in d.coverage %}<p>Page {{page.page}} · {{page.markers}} markers · {{page.candidates}} candidates · {{page.unassigned|length}} unassigned lines</p>{% endfor %}
+<small>Use the page button on a question to highlight its source. Expand source lines to recover missed questions.</small></details><div id=cards></div><details><summary>Advanced · JSON and crop details</summary><textarea spellcheck=false id=editor name=questions>{{questions}}</textarea>
 <label>Numbering gaps / review notes <input name=notes value="{{d.notes}}"></label>
 <label>Click opposite corners on a page to crop. Save and copy the figure ID into asset_ids. <input id=crop name=crop placeholder="Page,x0,y0,x1,y1"></label>
 {% for a in d.assets %}<img style="width:100px" src="?image={{a.id}}"><small>{{a.id}}</small><label><input type=checkbox name="remove{{a.id}}"> Remove</label>{% endfor %}

@@ -20,6 +20,7 @@ NAMES='zero one two three four five six seven eight nine ten eleven twelve thirt
 
 
 def clean(r):
+    if r.get('parsed'):return r['parsed']
     native=' '.join(w[4] for w in r.get('words',[]) if w[5]=='native')
     return workbook.normalize_hindi(native or r['raw']).strip()
 
@@ -44,7 +45,10 @@ def direct(text,heading):
 def prepare(folder,d):
     """Separate exercise rows, preserving authoritative printed answers and source IDs."""
     if d['document'].get('edition'):raise ValueError('Use fresh extraction for automatic processing.')
-    locked=[q for q in d['questions'] if q['answer_state']!='absent']
+    parents={x.get('parent_id') for x in d['questions']}
+    locked=[q for q in d['questions'] if q['answer_state']!='absent' or q.get('context_id') or q.get('parent_id') or
+            q['id'] in parents or
+            (len(q['pages'])==2 and q['pages'][1]==q['pages'][0]+1 and len(q['source_ids'])<=5 and q['prompt'].endswith('?'))]
     protected={s for q in locked for s in q['source_ids']}
     d['questions']=locked
     linked={i for q in locked for i in q['asset_ids']}
@@ -54,7 +58,7 @@ def prepare(folder,d):
         if value is not None:sums[r['id']].append((expr,value))
     grouped=defaultdict(list)
     for r in d['sources']:
-        if r['id'] not in protected and r['page'] not in d['document']['keys']:
+        if r.get('role') not in ('excluded','heading','context') and r['id'] not in protected and r['page'] not in d['document']['keys']:
             grouped[r['page']].append(r)
     for page in d['pages']:
         n=page['page']
@@ -84,6 +88,9 @@ def prepare(folder,d):
             if not line or len(line)>520:continue
             if re.fullmatch(r'(?:[a-l][.]\s*)+(?:T O\s*)*',line,re.I) or re.fullmatch(r'(?:[a-l][.]\s*T O\s*)+',line,re.I):
                 continue
+            # Rows of bare picture labels belong to the illustration, not a new task.
+            if re.fullmatch(r'(?:\([क-हa-z]\)\s*){2,}',line,re.I):continue
+            if VISUAL.search(heading) and re.fullmatch(r'[a-z][.,]\s*[/|.,_-]*',line,re.I):continue
             opt=re.match(r'^(?:\(([A-D])\)|([A-D])[.)])\s*(.+)',line)
             if opt and items and (items[-1]['prompt'].endswith('?') or items[-1]['options'] or 'choose' in heading.lower()):
                 items[-1]['options'].append(dict(label=opt[1] or opt[2],text=opt[3],asset_ids=[]))
@@ -207,6 +214,8 @@ def solve_batch(folder,d,page,group):
         group=[q for q in group if not q['solution'] and not (q.get('detail') and vision.counting([q]))]
         if not group:return
     context=' '.join(clean(r) for r in d['sources'] if page-3<=r['page']<=page and '?' not in r['raw'])
+    passages=[c['text'] for c in d.get('contexts',[]) if any(q.get('context_id')==c['id'] for q in group)]
+    if passages:context=' '.join(passages)
     needs_image=any(q['visual'] or len(q['prompt'])<9 or q['question_type'] in
                     ('Matching','Sequencing','Diagram','Experiment') for q in group)
     image=folder/f'{page}.png'

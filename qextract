@@ -6,19 +6,28 @@ parser.add_argument('action',choices=['run','export','verify','review'])
 parser.add_argument('source')
 parser.add_argument('--pages',default='')
 parser.add_argument('--key-pages',default='')
-parser.add_argument('--columns',type=int,default=1)
+parser.add_argument('--columns',type=int,default=0)
+parser.add_argument('--lang',choices=['eng','hin','eng+hin','hin+eng'],default='eng+hin')
+parser.add_argument('--profile',default='')
+parser.add_argument('--out',type=Path)
+parser.add_argument('--format',choices=['both'],default='both')
 parser.add_argument('--force',action='store_true')
 parser.add_argument('--mode',choices=['review','final'],default='review')
 parser.add_argument('--standard',action='store_true',help='Use the legacy parser and optional edition lookup')
 args=parser.parse_args()
 if args.action=='run':
+    target=None
+    if args.out:
+        target=args.out.resolve()
+        target.mkdir(parents=True,exist_ok=False)
+        (target/'original').write_bytes(Path(args.source).read_bytes())
     result=ingest(Path(args.source).read_bytes(),args.pages,args.key_pages,args.columns,args.force,
-                  automatic_mode=not args.standard)
+                  automatic_mode=not args.standard,folder=target,lang=args.lang,profile=args.profile)
     if args.standard:
         print(result.name)
     else:
         import sys
-        folder=root/result['document']['id']
+        folder=target or root/result['document']['id']
         def progress(index,total,page,errors):
             print(f'Page {page} · batch {index+1}/{total} · {errors} errors',file=sys.stderr)
         automatic.run(folder,result,progress)
@@ -27,12 +36,20 @@ if args.action=='run':
         print(folder.name)
 else:
     folder=root/args.source
-    if not re.fullmatch('[a-f0-9]{32}',args.source) or not folder.is_dir():parser.error('Expected run ID')
+    if not re.fullmatch('[a-f0-9]{32}',args.source):
+        folder=Path(args.source).resolve()
+        if args.action=='review' and (folder.parent!=root or not re.fullmatch('[a-f0-9]{32}',folder.name)):
+            parser.error('For web review, run without --out and use the generated run ID')
+    if not (folder/'history.db').is_file():parser.error('Expected run ID or output folder')
     if args.action=='review':print(os.getenv("QLIPTRA_URL","http://localhost:8080").rstrip("/")+"/"+folder.name)
     elif args.action=='export':print(export(folder,args.mode))
     else:
         d=read(folder)
         problems=issues(d)
         if sha((folder/'original').read_bytes())!=d['document']['sha256']:problems.append('Original changed')
+        for asset in d['assets']:
+            path=folder/(asset['id']+'.png')
+            if not path.exists() or sha(path.read_bytes())!=asset['sha256']:
+                problems.append('Invalid asset '+asset['id'])
         print(dump(problems))
         exit(bool(problems))

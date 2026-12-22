@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "columns": 0,
+  "heading": "^(?:Unit|Practice set|Worksheet)\\s+\\d+",
+  "ignore": "^Page \\d+ of \\d+$",
+  "question": "^Item\\s+(?P<label>\\d+)\\s*[-:]\\s*",
+  "option": "^\\[(?P<label>[A-Z])\\]\\s*"
+}

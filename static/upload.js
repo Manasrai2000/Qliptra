@@ -32,7 +32,7 @@ drop.ondrop=e=>{
   pick.files=e.dataTransfer.files;pick.onchange()
 }
 get('engine').onchange=e=>get('modeHint').textContent=e.target.value==='standard'?
-  'Uses a reviewed edition when available. Keep this tab open while pages are read.':
+  'Uses a reviewed edition when available. Track page progress and return with your run link.':
   'Reads your file from scratch. Review AI answers before export.'
 form.onsubmit=e=>{
   e.preventDefault()
@@ -55,7 +55,7 @@ form.onsubmit=e=>{
   req.upload.onprogress=e=>{
     if(e.lengthComputable){bar.value=Math.floor(100*e.loaded/e.total);label.textContent='Uploading · '+bar.value+'%'}
   }
-  req.upload.onload=()=>{bar.removeAttribute('value');label.textContent=data.get('engine')==='standard'?'Reading the document…':'Starting extraction…'}
+  req.upload.onload=()=>{bar.removeAttribute('value');label.textContent=data.get('engine')==='standard'?'Starting page extraction…':'Starting extraction…'}
   req.onerror=()=>error('Connection lost. Check your network and try again.')
   req.onload=()=>{
     const path=new URL(req.responseURL).pathname

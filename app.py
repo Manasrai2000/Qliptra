@@ -1,4 +1,4 @@
-import automatic, teaching, jobs
+import automatic, teaching, jobs, coverage_checks, series, images
 import answers, os, workbook
 from flask import Flask,request,send_file,render_template,redirect,abort
 import pymupdf as pdf, sqlite3,json,uuid,re,hashlib,subprocess,csv,io,zipfile,unicodedata
@@ -32,47 +32,58 @@ def save(folder,d):
     with db(folder) as c:c.execute('insert into revisions values(?,?)',(d['revision'],dump(d)))
 def read(folder):
     return json.loads(db(folder).execute('select data from revisions order by id desc limit 1').fetchone()[0])
-def lines(page,path,columns,force):
-    pix=page.get_pixmap(dpi=240 if page.parent.is_pdf else round(page.get_image_info()[0]["width"]*72/page.rect.width))
-    pix.save(str(path))
-    legacy=workbook.legacy_hindi(page)
-    force=force or legacy
-    words=page.get_text('words')
-    sx,sy=page.rect.width/pix.width,page.rect.height/pix.height
-    rows=[]
-    for w in words:
-        box=pdf.Rect(w[:4])*page.rotation_matrix
-        if w[4].strip() and '�' not in w[4] and not force:rows.append([*box,w[4],'native',None])
-    if not rows or page.get_images() or len(rows)<len(words):
-        t=subprocess.run(['tesseract',str(path),'stdout','-l','hin' if legacy else 'eng+hin','--psm','6','tsv'],capture_output=True,timeout=120,check=True)
-        for w in csv.DictReader(io.StringIO(t.stdout.decode()),delimiter='\t',quoting=csv.QUOTE_NONE):
-            if not w['text'].strip():continue
-            x,y,a,b=[int(w[k]) for k in ('left','top','width','height')]
-            if any(r[0]<=(x+a/2)*sx<=r[2] and r[1]<=(y+b/2)*sy<=r[3] for r in rows):continue
-            rows.append([x*sx,y*sy,(x+a)*sx,(y+b)*sy,w['text'],'ocr',float(w['conf'])])
-    out=[]
-    for col in range(columns):
-        groups=[]
-        for r in sorted(rows,key=lambda r:r[1]+r[3]):
-            if columns==2 and int(r[0]>=page.rect.width/2)!=col:continue
-            if not groups or abs(sum(r[1:4:2])-sum(groups[-1][0][1:4:2]))>max(5,r[3]-r[1]):groups.append([])
-            groups[-1].append(r)
-        for g in groups:
-            g.sort()
-            out.append(dict(id=uid(),raw=' '.join(r[4] for r in g),words=g,bounds=[f(r[i] for r in g) for i,f in enumerate([min,min,max,max])],role='unresolved'))
-    return out
+from recognition import lines,VERSION
 marker=r'^(?:(?:Q(?:uestion)?|प्रश्न)\s*\.?\s*(\d+)[.):]?|(\d+)[.)])\s*(?!\d*\.\d)'
 def norm(x):return str(int(x)) if x.isdecimal() else x.casefold()
 def parse(d):
     q=None
     scope=''
+    chapter=''
+    context=None
+    exercise=''
+    parent=None
+    reading=False
+    contexts=d.setdefault('contexts',[])
     keys=[]
     for r in d['sources']:
-        s=unicodedata.normalize('NFC',r['raw']).strip()
+        if r.get('role')=='excluded':continue
+        s=unicodedata.normalize('NFC',r.get('parsed',r['raw'])).strip()
+        if q and q['pages'] and r['page']>q['pages'][-1]+1:
+            q=parent=context=None
+        if r.get('role')=='heading' and r['page'] not in d['document']['keys']:
+            scope=s.casefold()
+            q=parent=context=None
+            continue
+        if re.match(r'^(?:passage|read the (?:following )?passage|गद्यांश|अनुच्छेद)',s,re.I):
+            context=dict(id=uid(),source_ids=[],text='',pages=[])
+            contexts.append(context)
+            q=None
+            reading=True
+        if reading and not re.match(marker,s,re.I) and not re.match(r'^\([क-हa-z]\)',s):
+            r['role']='context'
+            context['source_ids'].append(r['id'])
+            context['text']=(context['text']+' '+s).strip()
+            if r['page'] not in context['pages']:context['pages'].append(r['page'])
+            continue
+        reading=False
         if re.match(r'^(exercise|section|chapter|अभ्यास|अध्याय)\b',s,re.I):
-            scope=s.casefold();q=None;r['role']='heading';continue
+            if re.match(r'^(chapter|अध्याय)',s,re.I):
+                chapter=s.casefold()
+                exercise=''
+            if re.match(r'^(exercise|अभ्यास)',s,re.I):exercise=s.casefold()
+            scope=' / '.join(dict.fromkeys(filter(None,[chapter,exercise,s.casefold()])))
+            context=None
+            parent=None
+            q=None
+            r['role']='heading'
+            continue
         if r['page'] in d['document']['keys']:
-            for n,l in re.findall(r'(\d+)\s*[.):-]\s*\(?([A-Za-zक-ह])\)?',s):keys.append((scope,n,l,r))
+            if r.get('role')=='heading':
+                scope=chapter=exercise=''
+                q=parent=context=None
+                continue
+            for n,l in re.findall(r'(\d+)\s*[.):-]\s*(.+?)(?=\s+\d+\s*[.):-]\s*|$)',s):
+                keys.append((scope,n,l.strip('() '),r))
             continue
         s=workbook.normalize_hindi(s)
         if re.match(r'^\d+\s*[.,)]\s*(?:मौखिक|लिखित|बहु.?वैकल्पिक|नीचे दी गई)',s):
@@ -80,16 +91,23 @@ def parse(d):
             r['role']='heading'
             q=None
             continue
-        sub=re.match(r'^\(([क-ह])\)\s*(.*[?？])\s*$',s)
+        sub=re.match(r'^\(([क-हa-z]|[ivx]+)\)\s*(.*[?？])\s*$',s)
         if sub:
             q=dict(id=uid(),number=sub[1],section=scope,prompt='',options=[],pages=[],source_ids=[],answer=None,answer_state='absent',key_source=None,approved=False,asset_ids=[])
             d['questions'].append(q)
+            q['parent_id']=parent
             s=sub[2]
         m=re.match(marker,s,re.I)
         if m and not re.match(r'^\d+\.\d',s):
             q=dict(id=uid(),number=m[1] or m[2],section=scope,prompt='',options=[],pages=[],source_ids=[],answer=None,answer_state='absent',key_source=None,approved=False,asset_ids=[])
             d['questions'].append(q);s=s[m.end():]
+            parent=q['id']
         if not q:continue
+        if re.match(r'^(?:example|solution|उदाहरण)\s*[:.\d]',s,re.I):
+            r['role']='unresolved'
+            q=None
+            continue
+        if context:q['context_id']=context['id']
         r['role']='question';q['source_ids'].append(r['id'])
         if r['page'] not in q['pages']:q['pages'].append(r['page'])
         a=re.search(r'(?:^|\s)(?:Ans(?:wer)?|उत्तर)\s*[.:]\s*(.+)',s,re.I)
@@ -101,37 +119,62 @@ def parse(d):
             obj[k]=(obj[k]+' '+parts[i]).strip()
     for sec,n,l,r in keys:
         matches=[q for q in d['questions'] if q['section']==sec and norm(q['number'])==norm(n)]
-        if len(matches)!=1:continue
+        if not sec and len({q['section'] for q in d['questions'] if norm(q['number'])==norm(n)})>1:
+            matches=[]
+        if len(matches)!=1:
+            r.update(role='unresolved',warning='No unique exercise and question match for printed key')
+            continue
         q=matches[0]
         if r['page'] in d['document']['keys']:r['role']='key'
         labels=[o['label'] for o in q['options'] if norm(o['label'])==norm(l)]
         if q['key_source'] or (q['options'] and len(labels)!=1):q.update(answer_state='conflict',answer=None)
         else:q.update(answer_state='printed',answer=labels or l)
         q['key_source']=r['id']
-def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,folder=None):
+def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,folder=None,lang='eng+hin',profile=''):
+    preset=series.get(profile)
+    columns=preset.get('columns',columns)
+    if lang not in ('eng+hin','hin+eng','hin','eng'):raise ValueError('Invalid OCR language')
     if len(data)>50000000 or not data.startswith((b'%PDF-',b'\x89PNG',b'\xff\xd8')):raise ValueError('Expected PDF, PNG or JPEG under 50 MB')
     doc=pdf.open(stream=data)
     if doc.needs_pass or not 1<=len(doc)<=3000:raise ValueError('Locked or invalid document')
     k=selection(keys,len(doc));p=selection(pages,len(doc)) or list(range(1,len(doc)+1))
     selected=sorted(set(p+k))
-    if len(selected)>100 or columns not in (1,2):raise ValueError('Select up to 100 pages and 1 or 2 columns')
+    if not selected:raise ValueError('Select at least one page')
+    if len(selected)>100 or columns not in (0,1,2):raise ValueError('Select up to 100 pages and auto, 1 or 2 columns')
     if folder is None:
         folder=root/uid()
         folder.mkdir()
         if automatic_mode:(folder/'private').touch()
         (folder/'original').write_bytes(data)
-    d=dict(schema_version='0.2',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang='eng+hin'),pages=[],questions=[],sources=[],assets=[],notes='')
-    edition=None if automatic_mode else workbook.load_edition(d)
+    d=dict(schema_version='0.3',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang=lang,reader=VERSION,pymupdf=pdf.VersionBind),pages=[],questions=[],sources=[],assets=[],notes='')
+    if preset:d['document']['layout_profile']=preset
+    edition=None if automatic_mode or preset else workbook.load_edition(d)
     if edition:
         d['document'].update(edition=edition['title'],dpi=120,method='reviewed edition')
         (folder/'private').touch()
     def checkpoint(index,page):
-        if automatic_mode and (folder/'job.json').exists():
+        if (folder/'job.json').exists():
             tmp=folder/'page-progress.tmp'
             tmp.write_text(dump(dict(index=index,total=len(selected),page=page)))
             tmp.replace(folder/'page-progress.json')
+    import time
+    cache=folder/'checkpoints'
+    cache.mkdir(exist_ok=True)
+    config=sha(dump([{key:value for key,value in d['document'].items() if key!='id'},automatic_mode,'layout-v3',pdf.VersionBind]).encode())
     for index,n in enumerate(selected):
         checkpoint(index,n)
+        saved=cache/f'{n}.json'
+        image=folder/f'{n}.png'
+        if saved.exists() and image.exists() and not edition:
+            try:
+                part=json.loads(saved.read_text())
+                if part['config']==config and sha(image.read_bytes())==part['image']:
+                    d['pages'].append(part['page'])
+                    d['sources'].extend(part['sources'])
+                    continue
+            except (KeyError,ValueError,OSError):pass
+        started=time.monotonic()
+        offset=len(d['sources'])
         entry=dict(page=n,checked=False,error='')
         d['pages'].append(entry)
         try:
@@ -142,15 +185,26 @@ def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,fo
                 workbook.reviewed_page(folder,d,edition,page,entry)
             else:
                 entry['legacy_hindi']=workbook.legacy_hindi(page)
-                for r in lines(page,folder/f'{n}.png',columns,force):d['sources'].append(dict(r,page=n))
+                for r in lines(page,folder/f'{n}.png',columns,force,entry,lang):d['sources'].append(dict(r,page=n))
         except Exception as e:entry['error']=str(e)
+        entry['seconds']=round(time.monotonic()-started,3)
+        if not entry['error'] and not edition:
+            jobs.write(saved,dict(config=config,page=entry,image=sha(image.read_bytes()),sources=d['sources'][offset:]))
         (folder/f'{n}.json').write_text(dump(entry))
     checkpoint(len(selected),selected[-1])
     if not edition:
+        series.apply(preset,d['sources'])
+        for page in d['pages']:
+            group=[r for r in d['sources'] if r['page']==page['page']]
+            if group and re.fullmatch(r'(?:answer keys?|answers|उत्तरमाला|उत्तर कुंजी)[: ]*',group[0]['raw'].strip(),re.I):
+                if page['page'] not in d['document']['keys']:d['document']['keys'].append(page['page'])
+                group[0]['role']='heading'
         parse(d)
         if automatic_mode:automatic.prepare(folder,d)
         else:workbook.link_visuals(folder,d)
     for q in d['questions']:teaching.tag(q)
+    images.link(folder,d)
+    coverage_checks.annotate(folder,d)
     save(folder,d)
     return d if automatic_mode else folder
 class Option(BaseModel):
@@ -181,14 +235,25 @@ class Question(BaseModel):
     method:str=''
     evidence:str=''
     model:str=''
+    parent_id:str|None=None
+    context_id:str|None=None
+    language:str=''
+    multiple:bool=False
+    derived_from:list[str]=[]
+    source_gap:str=''
 def issues(d):
     errors=[]
-    def flag(i,msg):errors.append(dict(reference=i,issue=msg))
+    def flag(i,msg):
+        page=locations.get(i,i if isinstance(i,int) else None)
+        errors.append(dict(reference=i,page=page,issue=msg,code=re.sub('[^a-z]+','_',msg.lower()).strip('_')[:50]))
+    locations={r['id']:r['page'] for r in d['sources']}
+    locations.update({q['id']:q['pages'][0] for q in d['questions'] if q['pages']})
     src={r['id']:r for r in d['sources']}
     assets={a['id'] for a in d['assets']}
     pages={p['page'] for p in d['pages']}
-    used=set();linked=set();seen=set();nums={}
+    used={sid for c in d.get('contexts',[]) for sid in c['source_ids']};linked=set();seen=set();nums={}
     for p in d['pages']:
+        if p.get('figure_candidates') and not p.get('figures_checked'):flag(p['page'],'Check possible figure owners')
         if p['error'] or not p['checked']:flag(p['page'],p['error'] or 'Check page')
     if not d['questions']:flag('chapter','No questions')
     for q in d['questions']:
@@ -208,15 +273,21 @@ def issues(d):
         for o in q['options']:linked.update(o['asset_ids'])
         if q['number'].isdecimal():
             n=int(q['number']);s=q['section']
-            if s in nums and n!=nums[s]+1 and not d['notes'].strip():flag(i,'Check numbering and document source gaps')
+            if s in nums and n!=nums[s]+1 and not q.get('source_gap','').strip():
+                flag(i,f'Expected {nums[s]+1}, found {n}. Confirm the source gap or correct the number')
             nums[s]=n
+    for r in src.values():
+        if r.get('warning') and not r.get('reason'):flag(r['id'],r['warning'])
     if used-src.keys() or linked!=assets:flag('links','Check source and figure IDs')
     for i,r in src.items():
         if i not in used and r['role']!='heading' and not r.get('reason','').strip():flag(i,'Assign line or record exclusion')
+    coverage_checks.checks(d,flag)
     return errors
 def export(folder,mode):
     d=read(folder);errors=issues(d)
     if mode not in ('review','final') or mode=='final' and errors:raise ValueError('Final blocked. Resolve review issues first.')
+    coverage_checks.refresh(d)
+    if sha((folder/'original').read_bytes())!=d['document']['sha256']:raise ValueError('Original changed')
     d.update(mode=mode,snapshot_id=uid(),review=errors)
     if mode=='review':
         d['suggestions']=answers.report(folder)['items']
@@ -224,7 +295,7 @@ def export(folder,mode):
     d['teacher_guide']=teaching.guide(d['questions'])
     fields=('number','prompt','solution','question_type','visual','activity','teacher_note','evidence','verification','book_page','pages','asset_ids')
     question_rows=[{**{k:q.get(k) for k in fields},**q} for q in d['questions']]
-    tables=dict(Questions=question_rows,TeacherGuide=d['teacher_guide'],Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
+    tables=dict(Questions=question_rows,Contexts=d.get('contexts',[]),Coverage=d.get('coverage',[]),TeacherGuide=d['teacher_guide'],Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
     x=io.BytesIO();book=xlsxwriter.Workbook(x,{'in_memory':True})
     head=book.add_format(dict(bg_color='#164E50',font_color='white',bold=True))
     body=book.add_format(dict(text_wrap=True,valign='top'))
@@ -254,6 +325,13 @@ def export(folder,mode):
     wb=openpyxl.load_workbook(x,read_only=True)
     for name,m in expected.items():
         if [list(row[:len(m[0])]) for row in wb[name].values]!=m:raise ValueError('Excel mismatch '+name)
+    restored={}
+    for sheet,row,field,part,value in list(wb['TextParts'].values)[1:]:
+        restored.setdefault((sheet,int(row),field),[]).append((int(part),value))
+    for (sheet,row,field),chunks in restored.items():
+        original=tables[sheet][row-1][field]
+        if ''.join(v for _,v in sorted(chunks))!=(original if isinstance(original,str) else dump(original)):
+            raise ValueError('Long text reconstruction failed')
     with zipfile.ZipFile(x) as f:
         if {sha(f.read(k)) for k in f.namelist() if k.startswith('xl/media/')}!={sha(b) for b in images.values()}:raise ValueError('Image mismatch')
     raw=dump(d)
@@ -261,6 +339,11 @@ def export(folder,mode):
     target=folder/(mode+'-'+d['snapshot_id']+'.zip')
     with zipfile.ZipFile(target.with_suffix('.tmp'),'w',8) as f:
         for k,v in dict(images,**{'chapter.json':raw,'chapter.xlsx':x.getvalue()}).items():f.writestr(k,v)
+    with zipfile.ZipFile(target.with_suffix('.tmp')) as archive:
+        if archive.testzip() or json.loads(archive.read('chapter.json'))!=d or archive.read('chapter.xlsx')!=x.getvalue():
+            raise ValueError('Archive verification failed')
+        for asset in d['assets']:
+            if sha(archive.read(asset['path']))!=asset['sha256']:raise ValueError('Asset mismatch')
     target.with_suffix('.tmp').replace(target)
     return target
 @app.before_request
@@ -274,15 +357,15 @@ def invalid(e):return str(e),400,{'Content-Type':'text/plain; charset=utf-8'}
 def home():
     if request.method=='POST':
         f=request.form
-        if f.get('engine')=='automatic':
+        if f.get('engine') in ('automatic','standard'):
             data=request.files['file'].read()
             if not data.startswith((b'%PDF-',b'\x89PNG',b'\xff\xd8')):raise ValueError('Upload a PDF, PNG or JPEG')
             folder=root/uid()
             folder.mkdir(mode=0o700)
             (folder/'private').touch()
             (folder/'original').write_bytes(data)
-            settings=dict(pages=f['pages'],keys=f['keys'],columns=int(f['columns']),force='force' in f)
-            if not jobs.submit(folder,save,settings):
+            settings=dict(pages=f['pages'],keys=f['keys'],columns=int(f['columns']),force='force' in f,profile=f.get('profile',''),lang=f.get('lang','eng+hin'))
+            if not jobs.submit(folder,save,settings,auto=f['engine']=='automatic'):
                 (folder/'original').unlink()
                 (folder/'private').unlink()
                 folder.rmdir()
@@ -292,18 +375,26 @@ def home():
         if 'generate' in f and not (folder/'private').exists() and not answers.start(folder,read(folder)):
             return redirect('/'+folder.name+'?busy=1')
         return redirect('/'+folder.name)
-    return render_template('index.html',runs=sorted((r for r in root.glob('*/history.db') if not (r.parent/'private').exists()),key=lambda p:-p.stat().st_mtime))
+    return render_template('index.html',profiles=series.catalog(),runs=sorted((r for r in root.glob('*/history.db') if not (r.parent/'private').exists()),key=lambda p:-p.stat().st_mtime))
 @app.route('/<rid>',methods=['GET','POST'])
 def review(rid):
     folder=root/rid
     if not re.fullmatch('[a-f0-9]{32}',rid) or not folder.is_dir():abort(404)
+    if request.method=='GET' and request.args.get('progress')=='suggestions':
+        result=answers.report(folder)
+        return dict(state=result['state'],complete=len(result['items']),total=result.get('total',0)),200,{'Cache-Control':'no-store'}
     job=jobs.status(folder)
+    if request.method=='GET' and request.args.get('progress')=='job' and (not job or job['state']=='done'):
+        return '',204,{'Cache-Control':'no-store'}
     if job and job['state']!='done':
-        if request.method=='POST':abort(409)
+        if request.method=='POST':
+            if job['state'] in ('failed','interrupted') and 'resume' in request.form and (folder/'settings.json').exists():
+                if jobs.resume(folder,save):return redirect('/'+rid)
+            abort(409)
         partial=(folder/'history.db').is_file() and job['state']!='extracting'
         if partial and request.args.get('mode')=='review':
             return send_file(export(folder,'review'),as_attachment=True)
-        return render_template('job.html',job=job,partial=partial)
+        return render_template('job.html',job=job,partial=partial,retry=(folder/'settings.json').exists())
     d=read(folder)
     for q in d['questions']:teaching.tag(q)
     if request.method=='POST':
@@ -312,14 +403,18 @@ def review(rid):
         if 'generate' in f:
             if answers.report(folder)['state']=='done':return redirect('/'+rid)
             return redirect('/'+rid+('' if answers.start(folder,d) else '?busy=1'))
+        elapsed=max(0,min(86400,int(f.get('review_seconds') or 0)))
+        d['document']['review_seconds']=d['document'].get('review_seconds',0)+elapsed
         old=[Question.model_validate(q).model_dump() for q in d['questions']]
         old_by_id={q["id"]:q for q in old}
         qs=[Question.model_validate({**old_by_id.get(q.get("id"),{}),**q}).model_dump() for q in json.loads(f["questions"])]
         for q in qs:
+            if q['id'] not in old_by_id and any(x not in old_by_id for x in q['derived_from']):
+                raise ValueError('Save the previous split or merge before editing its structure again')
             if not q['id']:q['id']=uid()
             teaching.tag(q)
         d.update(questions=qs,notes=f['notes'],revision=d['revision']+1)
-        for r in d['sources']:r['reason']=f.get(r['id'],'')
+        for r in d['sources']:r['reason']=f.get(r['id'],r.get('reason',''))
         if f.get('crop'):
             p,x,y,w,h=map(int,f['crop'].split(','))
             im=Image.open(folder/f'{p}.png')
@@ -343,10 +438,26 @@ def review(rid):
                 q['evidence']=''
                 q['method']='manual edit'
             if before and before['solution']!=q['solution']:q['method']='manual edit'
+        changed={q['id'] for q in qs if q['id'] not in previous or
+                 dict(previous[q['id']],approved=False)!=dict(q,approved=False)}
+        changed.update(set(previous)-{q['id'] for q in qs})
+        shared={a for q in old+qs if q['id'] in changed for a in q['asset_ids']+[a for o in q['options'] for a in o['asset_ids']]}
+        impacted={q['context_id'] for q in old+qs if q['id'] in changed and q.get('context_id')}
+        for q in qs:
+            if q.get('context_id') in impacted or q.get('parent_id') in changed or shared.intersection(q['asset_ids']+[a for o in q['options'] for a in o['asset_ids']]):
+                q['approved']=False
+                changed.add(q['id'])
         touched={page for q in qs if previous.get(q['id']) is None or
                  dict(previous[q['id']],approved=False)!=dict(q,approved=False)
                  for page in q['pages']}
+        touched.update(page for q in old+qs if q['id'] in changed for page in q['pages'])
+        for r in d['sources']:
+            if r['role'] not in ('context','heading','key'):
+                r['role']='question' if any(r['id'] in q['source_ids'] for q in qs) else 'excluded' if r.get('reason') else 'unresolved'
+        coverage_checks.refresh(d)
         for p in d['pages']:
+            if p.get('figure_candidates'):
+                p['figures_checked']='figures'+str(p['page']) in f and p['page'] not in touched
             p['checked']='page'+str(p['page']) in f and p['page'] not in touched
         if 'answer_review' in f:
             accepted=[]
@@ -357,6 +468,8 @@ def review(rid):
                 if not text or len(text)>1000:raise ValueError('Check accepted answer length')
                 accepted.append(dict(item,answer=text,approved=True))
             d['generated']=accepted
+        if f.get('retry_page'):
+            retry_page(folder,d,int(f['retry_page']))
         save(folder,d);return redirect('/'+rid)
     if 'image' in request.args:
         i=request.args['image']
@@ -364,3 +477,31 @@ def review(rid):
         return send_file(folder/(i+'.png'))
     if 'mode' in request.args:return send_file(export(folder,request.args['mode']),as_attachment=True)
     return render_template('index.html',d=d,types=teaching.TYPES,ai=answers.report(folder),accepted={a['id']:a['answer'] for a in d.get('generated',[])},errors=issues(d),questions=json.dumps(d['questions'],ensure_ascii=False,indent=2))
+
+
+def retry_page(folder,d,n):
+    """Recover a failed page in isolation. Never rewrite neighbouring reviews."""
+    import tempfile,shutil
+    entry=next((p for p in d['pages'] if p['page']==n and p['error']),None)
+    if not entry:raise ValueError('Only failed pages can be retried here')
+    data=(folder/'original').read_bytes()
+    cfg=d['document']
+    if sha(data)!=cfg['sha256']:raise ValueError('Original changed')
+    if any(n in q['pages'] for q in d['questions']):
+        raise ValueError('Page has linked questions. Check references before retrying.')
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        stage=Path(tmp)
+        (stage/'original').write_bytes(data)
+        ingest(data,str(n),str(n) if n in cfg['keys'] else '',cfg['columns'],cfg['force'],
+               automatic_mode=cfg.get('method')=='fresh automatic',folder=stage,
+               profile=cfg.get('layout_profile',{}).get('name',''),lang=cfg['lang'])
+        part=read(stage)
+        if part['pages'][0]['error']:raise ValueError(part['pages'][0]['error'])
+        entry.update(part['pages'][0],checked=False)
+        for path in stage.glob('*.png'):shutil.copyfile(path,folder/path.name)
+        d['sources']=[s for s in d['sources'] if s['page']!=n]+part['sources']
+        for q in part['questions']:q.update(verification='review',approved=False)
+        for key in ['questions','contexts','assets']:d.setdefault(key,[]).extend(part.get(key,[]))
+        d['questions'].sort(key=lambda q:q['pages'][0])
+        d['sources'].sort(key=lambda r:r['page'])
+        coverage_checks.refresh(d)
