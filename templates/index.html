@@ -9,7 +9,8 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 <label>Answer key pages <input name=keys placeholder="Optional"></label>
 <label>Layout <select name=columns><option value=1>One column</option><option value=2>Two columns</option></select></label>
 <label><input type=checkbox name=force> Force Hindi + English OCR</label>
-<label><input type=checkbox name=generate checked> Generate answer suggestions locally</label>
+<label>Processing <select name=engine><option value=automatic>Fresh · Vision AI + teacher guide</option><option value=standard>Standard · use reviewed edition if available</option></select></label>
+<small>Fresh runs read your upload from scratch. Save the private run link. AI drafts need review.</small>
 <small>Legacy Hindi fonts are detected automatically. Force OCR bypasses reviewed editions.</small><br>
 <button onclick="this.innerText='Processing…'">Extract & review</button></form>
 <h3>Saved runs</h3>{% for r in runs %}<a href="/{{r.parent.name}}">{{r.parent.name}}</a><br>{% endfor %}</section>
@@ -25,11 +26,15 @@ body{margin:3% auto;width:94%;font:16px/1.55 system-ui;color:#203e42;background:
 <article id=panel>
 <div class=controls>
 <div class=line><input id=search placeholder="Search questions and answers" aria-label="Search">
-<select id=filter aria-label="Status"><option value="">All questions</option><option value=review>Needs review</option><option value=image>Diagrams</option><option value=sample>Samples & activities</option></select>
+<select id=filter aria-label="Status"><option value="">All questions</option><option value=review>Needs review</option><option value=image>Diagrams</option><option value=visualAI>Vision answers</option><option value=missing>Unanswered</option><option value=sample>Samples & activities</option></select>
+<select id=typeFilter aria-label="Question type"><option value="">All types</option>{% for kind in types %}<option>{{kind}}</option>{% endfor %}</select>
 <select id=pageFilter aria-label="Page"><option value="">All pages</option>{% for p in d.pages %}<option value="{{p.page}}">p. {{p.page}}</option>{% endfor %}</select></div>
 <div class=line style="margin-top:8px"><button type=button class=source id=zoom>Zoom source</button><button type=button class=source onclick="add()">+ Question</button><span id=count></span></div>
 <small id=cropHint></small><input type=hidden name=crop_index id=cropIndex></div>
-{% if d.document.edition %}<p>Reviewed edition · {{d.document.edition}} · Solutions are separate from printed keys. Save corrections before approving.</p>{% else %}
+{% if d.document.method=='fresh automatic' %}<p><b>Fresh extraction · AI drafts</b>
+<br>{{d.questions|selectattr('solution')|list|length}} suggested answers · {{d.questions|selectattr('visual')|list|length}} visual prompts<br>Use the question type filter for activities. The TeacherGuide sheet is included in the review ZIP. Check the page before approving.</p>
+{% if d.document.inference_errors %}<p>{{d.document.inference_errors|length}} inference batches failed. Check unanswered prompts.</p>{% endif %}
+{% elif d.document.edition %}<p>Reviewed edition · {{d.document.edition}} · Solutions are separate from printed keys. Save corrections before approving.</p>{% else %}
 {% if request.args.get('busy') %}<p>Answer engine busy. Retry after the active job finishes.</p>{% endif %}
 <details open><summary>Answer suggestions · {{ai.state}} · {{ai['items']|length}} / {{ai.total or 0}}</summary>
 {% if ai.state=='running' %}<p>Generating in the background. <a href="/{{d.document.id}}">Refresh progress</a> before editing.</p>

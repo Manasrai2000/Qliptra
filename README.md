@@ -37,7 +37,11 @@ python -m pip install -r requirements.txt
 
 For reproducibility, `requirements.lock` records one tested set of package versions. Use `python -m pip install -r requirements.lock` in a compatible environment to reproduce it.
 
-### 3. Start the local app
+### 3. Install the vision model
+
+Install Ollama, start its local service and run `ollama pull qwen3-vl:2b` once. Set `QLIPTRA_VISION_MODEL` to change the installed image-capable model and `QLIPTRA_MODEL_PORT` to change the loopback port. Documents stay on the machine when local models are used. The model must support image inputs and structured responses.
+
+### 4. Start the local app
 
 ```sh
 waitress-serve --threads=1 --listen=127.0.0.1:8080 app:app
@@ -51,7 +55,7 @@ Open [Qliptra in your browser](http://localhost:8080/). Keep the terminal open. 
 2. Enter physical page numbers starting at 1. For example, `3-8,10` selects seven pages. Leaving this field empty selects the entire document.
 3. Enter separate answer-key pages if available. These pages are included automatically and parsed as keys.
 4. Choose one column or two equal-width columns. Enable **Force Hindi + English OCR** if selectable text is corrupted.
-5. Click **Extract & review**. Reopen previous runs from **Saved runs**.
+5. Click **Extract & review**. Bookmark the run URL. Fresh runs are unlisted. Anyone with that URL can open the run, so protect the deployment with authentication.
 
 The input limit is 50 MB, including form overhead for browser uploads. Documents may contain up to 3,000 pages. Each run can process up to 100 distinct pages including keys. Password-protected files must be unlocked before import.
 
@@ -121,11 +125,28 @@ Run `python test.py` to exercise a synthetic PDF, answer matching, stale edits, 
 
 **Known limits** include rule-based parsing, manual figure linking and a JSON-based editor. Formula recognition, mixed layouts and cross-page continuations require careful review. Synthetic tests do not establish accuracy on real textbooks.
 
-## Automatic answers
+## Fresh extraction, vision and teacher guides
+
+**Fresh** is the default for uploads and CLI runs. It skips all reviewed editions and starts from the uploaded bytes. The background worker renders pages, reads native text or OCR, segments exercises, computes supported arithmetic and sends remaining prompts to a local model with images for visual tasks. Jobs run one at a time. You can download the preliminary review during inference. Reloading the page shows progress. A service restart interrupts active jobs.
+
+Each answer draft carries a method. The vision path includes the image and usually asks for a short justification. A justification is model output, not proof of accuracy. Visually dependent drafts require review. Missing text, small labels, overlapping diagrams, long passages, multiple columns and incorrect segmentation may cause errors. Blank drafts and failed batches require a manual check. A page with no detected question can still contain exercises.
+
+Use **All types** to filter question cards. Select a type in a card to override it and save. The format is independent of the visual flag. The TeacherGuide sheet and JSON teacher_guide include the prompt, expected answer, draft status, activity suggestion, Bloom level and assessment cue. These are editable classifications with template-based teaching suggestions.
+
+| Category family | Question types |
+| --- | --- |
+| Objective | MCQ, True / false, Fill blanks, Matching |
+| Numeracy | Calculation, Word problem, Comparison, Sequencing |
+| Literacy | Reading, Language, Oral, Short answer, Extended answer |
+| Exploration | Diagram, Experiment, Creative, Reflection |
+
+Run `python test_automatic.py` for the upload and teacher guide workflow with mocked inference. Run `python qextract run example.pdf --pages 1-2` to exercise the real model. Use `--standard` only when you want the older parser and optional private edition lookup.
+
+## Standard mode text suggestions
 
 For text suggestions, install Ollama locally and start its loopback service. Download the model once with `ollama pull qwen2.5:1.5b`. Set `QLIPTRA_MODEL_PORT` if the local service uses a different port. The default is 11434. Use a locally installed model supporting structured JSON output. Arithmetic works without a model.
 
-1. Leave **Generate answer suggestions locally** enabled on upload. Select forced OCR for legacy-font Hindi. Existing runs can use **Generate answers** after saving edits.
+1. Choose Standard mode on upload. Select forced OCR for legacy-font Hindi. Existing runs can use **Generate answers** after saving edits.
 2. Wait for extraction and refresh progress in the review panel. One generation job runs at a time. Retry partial jobs if the local model was unavailable.
 3. Compare the page and draft, edit the text if necessary, tick **Approve answer**, then save. Approval of generated answers is independent of question approval.
 4. Review ZIPs include unverified drafts in Suggestions. Approved answers appear in Generated and JSON `generated`, linked by page and source ID. Final exports omit unapproved drafts. Original printed answers are unchanged.
@@ -151,3 +172,11 @@ A trusted operator can store reviewed exercise data in a private directory speci
 Only an exact fingerprint can activate a reviewed edition. Selecting forced OCR or separate key pages bypasses it. Reviewed editions use the supplied transcription and solutions instead of fresh OCR and inference. They are excluded from the library listing. Anyone with the run URL can still access it. Use authentication at the deployment boundary for sensitive data.
 
 In Questions, **solution** contains the study answer and **verification** records its status. The answer field remains reserved for extracted printed keys. Calculated and checked items are distinct from samples, activities and unresolved review flags. A source ambiguity blocks final export. Run python test_workbook.py for regression checks.
+
+### Vision review notes
+
+The fresh workflow uses a local multimodal model for visual tasks, including count prompts, charts, diagrams and illustrated matching. Multi-row counting uses a crop spanning the exercise rows. For the remaining text questions, the same local model can work without an image. Most model drafts include a brief evidence field. Numeric count drafts have a source image and no verbal justification. A plausible answer or explanation is not a guarantee of correctness.
+
+The renderer runs in an isolated process. Each run URL reports progress and allows a preliminary download after extraction. Completed batches are committed every four batches and again at completion. On CPU, a long chapter may take hours. Start with a short page range. The interface limits the number of waiting or running jobs to five. The queue is in memory. If the app restarts mid-run, the saved review is still downloadable and you can submit the unfinished pages again.
+
+Use the status filter and the source page to verify claims, especially tiny symbols, word grids, counts, and Hindi text. Do not grade directly from draft suggestions. Activity and assessment cues are generic prompts by category, not finished lesson plans.

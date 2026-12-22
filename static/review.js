@@ -40,8 +40,11 @@ function render(){
   const mode=$('filter').value
   const needle=$('search').value.toLowerCase().trim()
   rows.forEach((q,i)=>{
+    if($('typeFilter').value && q.question_type!==$('typeFilter').value)return
+    if(mode==='missing' && (q.solution||q.answer))return
+    if(mode==='visualAI' && !['vision','vision count'].includes(q.method))return
     if(mode==='review' && q.approved && q.verification!=='review')return
-    if(mode==='image' && !q.asset_ids.length)return
+    if(mode==='image' && !q.asset_ids.length && !q.visual)return
     if(mode==='sample' && !['sample','activity'].includes(q.verification))return
     if($('pageFilter').value && !q.pages.includes(Number($('pageFilter').value)))return
     if(![q.prompt,q.number,q.solution,q.section,...q.options.map(o=>o.text)].join(' ').toLowerCase().includes(needle))return
@@ -52,6 +55,23 @@ function render(){
     page.onclick=()=>reveal(q.pages[0])
     head.append(page,el('b',q.number),el('span',q.approved?q.verification||'Approved':'Review','state'))
     card.append(head)
+    const kind=$('typeFilter').cloneNode(true)
+    kind.removeAttribute('id')
+    kind.options[0].text='Auto classification'
+    kind.value=q.question_type||''
+    kind.onchange=()=>{
+      q.question_type=kind.value
+      q.approved=false
+      card.querySelector('input[type=checkbox]').checked=false
+      card.querySelector('.state').textContent='Save & recheck'
+      sync()
+    }
+    const tags=el('div',undefined,'line')
+    tags.append(kind,el('small',[q.bloom,q.activity,q.method].filter(Boolean).join(' · ')))
+    card.append(tags)
+    if(q.section && q.section!==q.prompt)card.append(el('small',q.section))
+    if(q.teacher_note)card.append(el('p',q.teacher_note,'guide'))
+    if(q.evidence)card.append(el('p','AI evidence · '+q.evidence,'guide'))
     card.onfocusin=()=>reveal(q.pages[0])
     for(const id of q.asset_ids){
       const a=el('a')
@@ -67,7 +87,7 @@ function render(){
     field(card,'Question',q,'prompt',q)
     q.options.forEach(o=>field(card,'Option '+o.label,o,'text',q))
     if(q.answer_state!=='absent')card.append(el('p',q.answer_state+' · '+JSON.stringify(q.answer)))
-    field(card,'Reviewed answer or sample',q,'solution',q)
+    field(card,'Answer · verify before approval',q,'solution',q)
     const foot=el('div',undefined,'line')
     const approve=el('input')
     approve.type='checkbox'
@@ -103,7 +123,7 @@ function render(){
 function add(){
   const p=Number($('pageFilter').value||$('pageFilter').options[1].value)
   rows.unshift({id:'',number:'New',section:'',prompt:'',pages:[p],source_ids:[],options:[],answer:null,answer_state:'absent',key_source:null,asset_ids:[],approved:false,solution:'',verification:'pending'})
-  $('filter').value=$('search').value=''
+  $('typeFilter').value=$('filter').value=$('search').value=''
   $('cropIndex').value=''
   sync();render()
   $('cards').querySelector('textarea').focus()
@@ -121,7 +141,7 @@ editor.onchange=()=>{
     rows=next;render();sync()
   }catch{alert('Check the JSON before saving.')}
 }
-for(const id of ['filter','search','pageFilter'])$(id).oninput=()=>{
+for(const id of ['filter','search','pageFilter','typeFilter'])$(id).oninput=()=>{
   if(id==='pageFilter')reveal(Number($('pageFilter').value))
   render()
 }

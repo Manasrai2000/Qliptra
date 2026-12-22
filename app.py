@@ -1,3 +1,4 @@
+import automatic, teaching, jobs
 import answers, os, workbook
 from flask import Flask,request,send_file,render_template,redirect,abort
 import pymupdf as pdf, sqlite3,json,uuid,re,hashlib,subprocess,csv,io,zipfile,unicodedata
@@ -8,7 +9,7 @@ from pydantic import BaseModel
 from typing import Literal
 
 app=Flask(__name__)
-app.config.update(MAX_CONTENT_LENGTH=50000000,TRUSTED_HOSTS=['localhost','127.0.0.1'])
+app.config.update(MAX_FORM_MEMORY_SIZE=8000000,MAX_CONTENT_LENGTH=50000000,TRUSTED_HOSTS=['localhost','127.0.0.1'])
 public=os.getenv('QLIPTRA_PUBLIC_HOST')
 if public:app.config['TRUSTED_HOSTS'].append(public)
 root=Path('runs').resolve()
@@ -107,16 +108,20 @@ def parse(d):
         if q['key_source'] or (q['options'] and len(labels)!=1):q.update(answer_state='conflict',answer=None)
         else:q.update(answer_state='printed',answer=labels or l)
         q['key_source']=r['id']
-def ingest(data,pages='',keys='',columns=1,force=False):
+def ingest(data,pages='',keys='',columns=1,force=False,*,automatic_mode=False,folder=None):
     if len(data)>50000000 or not data.startswith((b'%PDF-',b'\x89PNG',b'\xff\xd8')):raise ValueError('Expected PDF, PNG or JPEG under 50 MB')
     doc=pdf.open(stream=data)
     if doc.needs_pass or not 1<=len(doc)<=3000:raise ValueError('Locked or invalid document')
     k=selection(keys,len(doc));p=selection(pages,len(doc)) or list(range(1,len(doc)+1))
     selected=sorted(set(p+k))
     if len(selected)>100 or columns not in (1,2):raise ValueError('Select up to 100 pages and 1 or 2 columns')
-    folder=root/uid();folder.mkdir();(folder/'original').write_bytes(data)
-    d=dict(schema_version='0.1',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang='eng+hin'),pages=[],questions=[],sources=[],assets=[],notes='')
-    edition=workbook.load_edition(d)
+    if folder is None:
+        folder=root/uid()
+        folder.mkdir()
+        if automatic_mode:(folder/'private').touch()
+        (folder/'original').write_bytes(data)
+    d=dict(schema_version='0.2',revision=1,document=dict(id=folder.name,sha256=sha(data),keys=k,columns=columns,force=force,dpi=240,lang='eng+hin'),pages=[],questions=[],sources=[],assets=[],notes='')
+    edition=None if automatic_mode else workbook.load_edition(d)
     if edition:
         d['document'].update(edition=edition['title'],dpi=120,method='reviewed edition')
         (folder/'private').touch()
@@ -136,9 +141,11 @@ def ingest(data,pages='',keys='',columns=1,force=False):
         (folder/f'{n}.json').write_text(dump(entry))
     if not edition:
         parse(d)
-        workbook.link_visuals(folder,d)
+        if automatic_mode:automatic.prepare(folder,d)
+        else:workbook.link_visuals(folder,d)
+    for q in d['questions']:teaching.tag(q)
     save(folder,d)
-    return folder
+    return d if automatic_mode else folder
 class Option(BaseModel):
     label:str
     text:str
@@ -159,6 +166,14 @@ class Question(BaseModel):
     solution:str=''
     verification:Literal['checked','activity','sample','review','calculated','manual','pending']='pending'
     book_page:int|None=None
+    question_type:str=''
+    visual:bool=False
+    activity:str=''
+    bloom:str=''
+    teacher_note:str=''
+    method:str=''
+    evidence:str=''
+    model:str=''
 def issues(d):
     errors=[]
     def flag(i,msg):errors.append(dict(reference=i,issue=msg))
@@ -198,9 +213,11 @@ def export(folder,mode):
     d.update(mode=mode,snapshot_id=uid(),review=errors)
     if mode=='review':
         d['suggestions']=answers.report(folder)['items']
-    fields=('number','prompt','solution','verification','book_page','pages','asset_ids')
+    for q in d['questions']:teaching.tag(q)
+    d['teacher_guide']=teaching.guide(d['questions'])
+    fields=('number','prompt','solution','question_type','visual','activity','teacher_note','evidence','verification','book_page','pages','asset_ids')
     question_rows=[{**{k:q.get(k) for k in fields},**q} for q in d['questions']]
-    tables=dict(Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Questions=question_rows,Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
+    tables=dict(Questions=question_rows,TeacherGuide=d['teacher_guide'],Generated=d.get('generated',[]),Suggestions=d.get('suggestions',[]),Options=[dict(question_id=q['id'],order=j,**o) for q in d['questions'] for j,o in enumerate(q['options'],1)],Sources=d['sources'],Assets=d['assets'],Review=errors,Pages=d['pages'],Metadata=[{k:v for k,v in d.items() if not isinstance(v,list)}])
     x=io.BytesIO();book=xlsxwriter.Workbook(x,{'in_memory':True})
     head=book.add_format(dict(bg_color='#164E50',font_color='white',bold=True))
     body=book.add_format(dict(text_wrap=True,valign='top'))
@@ -210,7 +227,7 @@ def export(folder,mode):
         cols=list(dict.fromkeys(k for r in rows for k in r)) or ['id']
         matrix=[cols];expected[name]=matrix
         for j,k in enumerate(cols):
-            sh.set_column(j,j,50 if k in ('prompt','text','raw','solution') else 23)
+            sh.set_column(j,j,50 if k in ('prompt','text','raw','solution','teacher_note','expected','evidence') else 23)
             sh.write_string(0,j,k,head)
         for n,r in enumerate(rows,1):
             sh.set_row(n,98 if name=="Questions" else 65);line=[];matrix.append(line)
@@ -250,6 +267,20 @@ def invalid(e):return str(e),400,{'Content-Type':'text/plain; charset=utf-8'}
 def home():
     if request.method=='POST':
         f=request.form
+        if f.get('engine')=='automatic':
+            data=request.files['file'].read()
+            if not data.startswith((b'%PDF-',b'\x89PNG',b'\xff\xd8')):raise ValueError('Upload a PDF, PNG or JPEG')
+            folder=root/uid()
+            folder.mkdir(mode=0o700)
+            (folder/'private').touch()
+            (folder/'original').write_bytes(data)
+            settings=dict(pages=f['pages'],keys=f['keys'],columns=int(f['columns']),force='force' in f)
+            if not jobs.submit(folder,save,settings):
+                (folder/'original').unlink()
+                (folder/'private').unlink()
+                folder.rmdir()
+                return 'Queue full. Please retry shortly.',503
+            return redirect('/'+folder.name)
         folder=ingest(request.files['file'].read(),f['pages'],f['keys'],int(f['columns']),'force' in f)
         if 'generate' in f and not (folder/'private').exists() and not answers.start(folder,read(folder)):
             return redirect('/'+folder.name+'?busy=1')
@@ -259,7 +290,15 @@ def home():
 def review(rid):
     folder=root/rid
     if not re.fullmatch('[a-f0-9]{32}',rid) or not folder.is_dir():abort(404)
+    job=jobs.status(folder)
+    if job and job['state']!='done':
+        if request.method=='POST':abort(409)
+        partial=(folder/'history.db').is_file() and job['state']!='extracting'
+        if partial and request.args.get('mode')=='review':
+            return send_file(export(folder,'review'),as_attachment=True)
+        return render_template('job.html',job=job,partial=partial)
     d=read(folder)
+    for q in d['questions']:teaching.tag(q)
     if request.method=='POST':
         f=request.form
         if int(f['rev'])!=d['revision']:abort(409)
@@ -271,6 +310,7 @@ def review(rid):
         qs=[Question.model_validate({**old_by_id.get(q.get("id"),{}),**q}).model_dump() for q in json.loads(f["questions"])]
         for q in qs:
             if not q['id']:q['id']=uid()
+            teaching.tag(q)
         d.update(questions=qs,notes=f['notes'],revision=d['revision']+1)
         for r in d['sources']:r['reason']=f.get(r['id'],'')
         if f.get('crop'):
@@ -292,6 +332,10 @@ def review(rid):
                 q['approved']=False
                 if q['verification']!='review':q['verification']='manual'
             if q['verification']=='review':q['approved']=False
+            if before and before['prompt']!=q['prompt']:
+                q['evidence']=''
+                q['method']='manual edit'
+            if before and before['solution']!=q['solution']:q['method']='manual edit'
         touched={page for q in qs if previous.get(q['id']) is None or
                  dict(previous[q['id']],approved=False)!=dict(q,approved=False)
                  for page in q['pages']}
@@ -312,4 +356,4 @@ def review(rid):
         if not re.fullmatch('[a-f0-9]+',i):abort(404)
         return send_file(folder/(i+'.png'))
     if 'mode' in request.args:return send_file(export(folder,request.args['mode']),as_attachment=True)
-    return render_template('index.html',d=d,ai=answers.report(folder),accepted={a['id']:a['answer'] for a in d.get('generated',[])},errors=issues(d),questions=json.dumps(d['questions'],ensure_ascii=False,indent=2))
+    return render_template('index.html',d=d,types=teaching.TYPES,ai=answers.report(folder),accepted={a['id']:a['answer'] for a in d.get('generated',[])},errors=issues(d),questions=json.dumps(d['questions'],ensure_ascii=False,indent=2))
